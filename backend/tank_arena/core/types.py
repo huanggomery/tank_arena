@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+
+@dataclass
+class WallSegment:
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    is_inner: bool = False
+    wall_type: Literal["solid", "destructible"] = "solid"
+    hp: int | None = None
+
+
+@dataclass
+class ActiveWeaponState:
+    id: str
+    remaining_time: float
+    charges: int | None = None
+    burst_remaining: int = 0
+    burst_timer: float = 0.0
+
+
+@dataclass
+class BuffState:
+    id: str
+    stacks: int
+    remaining_time: float
+
+
+@dataclass
+class TankState:
+    id: str
+    name: str
+    role: Literal["human_p1", "human_p2", "bot"] = "bot"
+    color: str = "#16a34a"
+    team_id: str | None = None
+    x: float = 0.0
+    y: float = 0.0
+    angle: float = 0.0
+    hp: int = 1
+    max_hp: int = 1
+    ammo: int = 5
+    max_ammo: int = 5
+    fire_cooldown: float = 0.0
+    ammo_refill_timer: float = 0.0
+    alive: bool = True
+    invuln_timer: float = 0.0
+    respawn_timer: float = 0.0
+    hit_flash_timer: float = 0.0
+    poison_tick_timer: float = 0.0
+    active_weapon: ActiveWeaponState | None = None
+    buffs: list[BuffState] = field(default_factory=list)
+    kills: int = 0
+    deaths: int = 0
+    suicides: int = 0
+    wins: int = 0
+    score: float = 0.0
+    last_score_tick: int = 0
+    eliminated_order: int | None = None
+
+
+@dataclass
+class BulletState:
+    id: str
+    owner_id: str
+    x: float
+    y: float
+    vx: float
+    vy: float
+    bounces_left: int = 6
+    bounces_made: int = 0
+    age: float = 0.0
+    alive: bool = True
+
+
+@dataclass
+class PowerUpPickup:
+    id: str
+    item_type: str
+    slot: Literal["weapon", "buff", "instant"]
+    x: float
+    y: float
+
+
+@dataclass
+class ZoneState:
+    id: str
+    zone_type: str
+    x: float
+    y: float
+    radius: float
+    team_id: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ObjectiveState:
+    id: str
+    objective_type: str
+    x: float
+    y: float
+    status: str = "idle"
+    progress: float = 0.0
+    holder_id: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ScoreboardColumn:
+    key: str
+    label: str
+    type: Literal["int", "float", "string"]
+    primary_sort: bool = False
+    order: Literal["desc", "asc"] = "desc"
+
+
+@dataclass
+class GameEvent:
+    type: str
+    tick: int
+    elapsed: float
+    data: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "tick": self.tick,
+            "elapsed": self.elapsed,
+            **self.data,
+        }
+
+
+@dataclass
+class WorldState:
+    cols: int
+    rows: int
+    cell_size: float
+    walls: list[WallSegment] = field(default_factory=list)
+    tanks: dict[str, TankState] = field(default_factory=dict)
+    bullets: list[BulletState] = field(default_factory=list)
+    powerups: list[PowerUpPickup] = field(default_factory=list)
+    hazard_cells: list[tuple[int, int]] = field(default_factory=list)
+    warning_cells: list[tuple[int, int]] = field(default_factory=list)
+    safe_center: tuple[int, int] = (0, 0)
+    bfs_distances: list[list[int]] = field(default_factory=list)
+    zones: list[ZoneState] = field(default_factory=list)
+    objectives: list[ObjectiveState] = field(default_factory=list)
+    mode_id: str = "free_for_all"
+    round_index: int = 1
+    total_rounds: int = 10
+    tick: int = 0
+    elapsed: float = 0.0
+    time_left: float = 90.0
+    sudden_death: bool = False
+    wall_blink: bool = False
+    wall_blink_timer: float = 0.0
+    walls_dissolved: bool = False
+    powerup_spawn_timer: float = 0.0
+    next_bullet_seq: int = 1
+    next_pickup_seq: int = 1
+    events: list[GameEvent] = field(default_factory=list)
+    round_over: bool = False
+    round_winner_id: str | None = None
+    match_over: bool = False
+
+
+@dataclass
+class StepResult:
+    tick: int
+    round_index: int
+    elapsed: float
+    time_left: float
+    sudden_death: bool
+    wall_blink: bool
+    walls_dissolved: bool
+    round_over: bool
+    round_winner_id: str | None
+    match_over: bool
+    events: list[dict[str, Any]]
+    standings: list[dict[str, Any]]
+    state_snapshot: dict[str, Any]
+
+    def snapshot(self) -> dict[str, Any]:
+        return self.state_snapshot

@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+.vite/
+*.local
+*.tsbuildinfo
+.eslintcache
+
+# Runtime artifacts & local config
+replays/*
+!replays/.gitkeep
+logs/
+*.log
+.env
+.env.*
+!.env.example
+
+# OS / Editor / AI Agent / Temp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
+.cursor/
+.gemini/
+.codex/
+*.tmp
+*.bak
+*.swp
+*~

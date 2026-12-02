@@ -1,0 +1,382 @@
+export const MIN_PLAYERS = 2;
+export const MAX_PLAYERS = 8;
+
+export const TANK_PALETTE = [
+  '#dc2626',
+  '#d97706',
+  '#16a34a',
+  '#2563eb',
+  '#9333ea',
+  '#0891b2',
+  '#db2777',
+  '#4f46e5',
+] as const;
+
+export type MapSize = 'small' | 'medium' | 'large';
+export type GameModeId = 'free_for_all' | 'deathmatch';
+export type ParticipantRole = 'human_p1' | 'human_p2' | 'bot';
+
+export interface ModeMeta {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface PowerUpMeta {
+  id: string;
+  name?: string;
+  display_name?: string;
+  slot: 'weapon' | 'buff' | 'instant';
+  defaults?: Record<string, number | boolean>;
+}
+
+export interface BotDescriptor {
+  id: string;
+  name: string;
+  source: 'builtin' | 'contestant' | string;
+}
+
+export interface WallSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  is_inner?: boolean;
+  wall_type?: 'solid' | 'destructible';
+  hp?: number | null;
+}
+
+export interface ActiveWeaponDto {
+  id: string;
+  remaining_time: number;
+  charges?: number | null;
+  burst_remaining?: number;
+}
+
+export interface BuffDto {
+  id: string;
+  stacks: number;
+  remaining_time: number;
+}
+
+export interface TankDto {
+  id: string;
+  name: string;
+  role?: ParticipantRole;
+  color: string;
+  team_id?: string | null;
+  x: number;
+  y: number;
+  angle: number;
+  hp: number;
+  max_hp: number;
+  ammo?: number;
+  max_ammo?: number;
+  alive: boolean;
+  invuln?: boolean;
+  invuln_timer?: number;
+  respawn_timer?: number;
+  hit_flash_timer?: number;
+  active_weapon?: ActiveWeaponDto | null;
+  buffs?: BuffDto[];
+  kills?: number;
+  deaths?: number;
+  suicides?: number;
+  wins?: number;
+  score?: number;
+}
+
+export interface BulletDto {
+  id: string;
+  owner_id?: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  bounces_left?: number;
+}
+
+export interface PowerUpDto {
+  id: string;
+  item_type: string;
+  slot?: string;
+  x: number;
+  y: number;
+}
+
+export type LaserPoint = [number, number] | { x: number; y: number };
+
+export interface LaserBeamDto {
+  id?: string;
+  owner_id?: string;
+  shooter_id?: string;
+  color?: string;
+  points: LaserPoint[];
+  remaining_time?: number;
+  duration?: number;
+  flash_duration?: number;
+}
+
+export interface ArenaEvent {
+  type: string;
+  tick?: number;
+  elapsed?: number;
+  killer_id?: string;
+  victim_id?: string;
+  cause?: string;
+  shooter_id?: string;
+  points?: LaserPoint[];
+  [key: string]: unknown;
+}
+
+export interface ScoreboardColumn {
+  key: string;
+  label: string;
+  type: 'int' | 'float' | 'string';
+  primary_sort?: boolean;
+  order?: 'desc' | 'asc';
+}
+
+export interface StandingDto {
+  id: string;
+  name: string;
+  role?: ParticipantRole;
+  color?: string;
+  wins?: number;
+  kills?: number;
+  deaths?: number;
+  suicides?: number;
+  net_kills?: number;
+  score?: number;
+  alive?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ParticipantConfig {
+  id: string;
+  name: string;
+  role: ParticipantRole;
+  color: string;
+  team_id?: string | null;
+  bot_id: string | null;
+}
+
+export interface MatchConfigPayload {
+  physics: {
+    tank_max_hp: number;
+    self_damage_enabled: boolean;
+  };
+  maze: {
+    map_size: MapSize;
+  };
+  powerups: {
+    enabled: boolean;
+    rapid_fire: {
+      enabled: boolean;
+      duration: number;
+      burst_count: number;
+      burst_interval: number;
+    };
+    shield: {
+      enabled: boolean;
+      duration: number;
+      max_hits: number;
+    };
+    laser: {
+      enabled: boolean;
+      duration: number;
+      charges: number;
+      max_length_cells: number;
+      max_bounces: number;
+    };
+  };
+  mode: {
+    mode_id: GameModeId;
+    ffa_num_rounds: number;
+    ffa_round_duration_sec: number;
+    dm_duration_sec: number;
+  };
+  participants: ParticipantConfig[];
+}
+
+export interface CreateMatchResponse {
+  match_id: string;
+  ws_url: string;
+  config: Record<string, unknown>;
+}
+
+export interface MapInfo {
+  cols: number;
+  rows: number;
+  cell_size: number;
+  walls: WallSegment[];
+  safe_center: [number, number];
+}
+
+export interface WsInitFrame {
+  type: 'init';
+  match_id: string;
+  config: Record<string, unknown>;
+  scoreboard_schema: ScoreboardColumn[];
+  participants: ParticipantConfig[];
+  map: MapInfo;
+}
+
+export interface WsRoundInitFrame {
+  type: 'round_init';
+  match_id?: string;
+  round?: number;
+  total_rounds?: number;
+  map: MapInfo;
+}
+
+export interface WsStateFrame {
+  type: 'state';
+  tick: number;
+  round: number;
+  total_rounds: number;
+  elapsed: number;
+  time_left: number;
+  paused: boolean;
+  speed: number;
+  sudden_death: boolean;
+  wall_blink: boolean;
+  walls_dissolved: boolean;
+  round_over?: boolean;
+  match_over?: boolean;
+  winner_id?: string | null;
+  tanks: TankDto[];
+  bullets: BulletDto[];
+  powerups: PowerUpDto[];
+  lasers?: LaserBeamDto[];
+  hazard_cells: Array<[number, number]>;
+  warning_cells: Array<[number, number]>;
+  events: ArenaEvent[];
+  standings: StandingDto[];
+}
+
+export interface WsControlMessage {
+  type: 'control';
+  paused?: boolean;
+  speed?: 1 | 2 | 4;
+  action?: 'pause' | 'resume' | 'toggle_pause' | 'restart' | 'next_round';
+}
+
+export type PlayerSlot = 'p1' | 'p2';
+export type ControlAction = 'forward' | 'backward' | 'left' | 'right' | 'fire';
+
+export interface PlayerKeyMap {
+  forward: string;
+  backward: string;
+  left: string;
+  right: string;
+  fire: string;
+}
+
+export interface KeyBindingsMap {
+  p1: PlayerKeyMap;
+  p2: PlayerKeyMap;
+}
+
+export interface PlayerInputState {
+  move: -1 | 0 | 1;
+  turn: -1 | 0 | 1;
+  fire: boolean;
+}
+
+export interface KillFeedEntry {
+  id: string;
+  killerName: string;
+  killerColor: string;
+  victimName: string;
+  victimColor: string;
+  causeLabel: string;
+  isSuicide: boolean;
+  createdAt: number;
+}
+
+export interface GlobalSettings {
+  autoSaveReplay: boolean;
+}
+
+export interface ReplayWinnerSummary {
+  id?: string;
+  name?: string;
+  color?: string;
+  score?: number;
+  wins?: number;
+  kills?: number;
+  deaths?: number;
+  net_kills?: number;
+}
+
+export interface ReplayListItem {
+  match_id: string;
+  created_at?: string;
+  mode_id: GameModeId;
+  map_size?: MapSize;
+  rounds: number;
+  total_duration_sec?: number;
+  participants: string[];
+  participant_count?: number;
+  winner?: ReplayWinnerSummary | null;
+  has_frames?: boolean;
+  frames_size_bytes?: number;
+}
+
+export type CompactTankTuple = [
+  number, // 0: x
+  number, // 1: y
+  number, // 2: angle
+  number, // 3: hp
+  number, // 4: ammo
+  number, // 5: alive (0 | 1)
+  string | null, // 6: weapon_id
+  number, // 7: shield_stacks
+  number, // 8: kills
+  number, // 9: deaths
+  number, // 10: wins
+  number, // 11: score
+  number, // 12: hit_flash (0 | 1)
+  number, // 13: invuln (0 | 1)
+  number, // 14: suicides
+];
+
+export type CompactBulletTuple = [number, number, number]; // [x, y, owner_idx]
+export type CompactPowerUpTuple = [string, string, number, number]; // [id, type, x, y]
+export type CompactLaserTuple = [string, Array<[number, number]>, number, number]; // [shooter_id, points, remaining, duration]
+
+export type CompactFrameTuple = [
+  number, // 0: tick
+  number, // 1: elapsed
+  number, // 2: time_left
+  number, // 3: flags bitmask
+  CompactTankTuple[], // 4: tanks
+  CompactBulletTuple[], // 5: bullets
+  CompactPowerUpTuple[] | null, // 6: powerups (delta)
+  Array<[number, number]> | null, // 7: hazard_cells (delta)
+  Array<[number, number]> | null, // 8: warning_cells (delta)
+  CompactLaserTuple[] | null, // 9: laser_flashes
+  ArenaEvent[] | null, // 10: events
+];
+
+export interface ReplayFramesRound {
+  round: number;
+  map: MapInfo;
+  winner_id?: string | null;
+  duration_sec: number;
+  frames: CompactFrameTuple[];
+}
+
+export interface ReplayFramesPayload {
+  version: number;
+  match_id: string;
+  created_at?: string;
+  mode_id: GameModeId;
+  dt: number;
+  tank_max_hp: number;
+  max_ammo: number;
+  participants: ParticipantConfig[];
+  final_standings: StandingDto[];
+  rounds: ReplayFramesRound[];
+}

@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timezone
+import gzip
+import json
+from pathlib import Path
+from typing import Any
+import uuid
+
+from tank_arena.core.config import MatchConfig
+from tank_arena.core.types import StepResult
+
+
+def _compact_tank_snapshot(t: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": t["id"],
+        "name": t["name"],
+        "x": t["x"],
+        "y": t["y"],
+        "angle": t["angle"],
+        "hp": t["hp"],
+        "ammo": t.get("ammo", 0),
+        "alive": t["alive"],
+        "weapon": t["active_weapon"]["id"] if t.get("active_weapon") else None,
+        "shield": next((b["stacks"] for b in t.get("buffs", []) if b["id"] == "shield"), 0),
+    }
+
+
+def _round_points(points: list[list[float]]) -> list[list[float]]:
+    return [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in points]
+
+
+class ReplayRecorder:
+    """Records match history, 0.5s timeline keyframes, 2.0s pre-death slices, and gzip-compressed 60Hz full frames."""
+
+    def __init__(self, config: MatchConfig, seed: int, match_id: str | None = None) -> None:
+        self.match_id = match_id or f"match_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        self.created_at = datetime.now(timezone.utc).isoformat()
+        self.config = config
+        self.seed = seed
+        self.rounds: list[dict[str, Any]] = []
+        self._frame_rounds: list[dict[str, Any]] = []
+        self._cur_round: dict[str, Any] | None = None
+        self._cur_frame_round: dict[str, Any] | None = None
+        self._participant_order: list[str] = [p.id for p in config.participants]
+        self._participant_idx: dict[str, int] = {
+            p.id: i for i, p in enumerate(config.participants)
+        }
+        self._prev_powerups_key: str = ""
+        self._prev_hazards_key: str = ""
+        self._prev_warnings_key: str = ""
+        self._last_keyframe_time: float = -1e9
+        self._last_pre_death_time: float = -1e9
+        max_pre_frames = max(
+            2,
+            int(round(config.pre_death_window_sec / config.pre_death_keyframe_interval)) + 2,
+        )
+        self._pre_death_ring: deque[dict[str, Any]] = deque(maxlen=max_pre_frames)
+        self.bot_errors: dict[str, dict[str, Any]] = {}
+        self.final_standings: list[dict[str, Any]] = []
+
+    def begin_round(self, round_index: int, map_info: dict[str, Any]) -> None:
+        self._cur_round = {
+            "round": round_index,
+            "map_info": {
+                "cols": map_info["cols"],
+                "rows": map_info["rows"],
+                "cell_size": map_info["cell_size"],
+                "safe_center": map_info["safe_center"],
+            },
+            "winner_id": None,
+            "duration_sec": 0.0,
+            "sudden_death": False,
+            "walls_dissolved": False,
+            "keyframes": [],
+            "events": [],
+            "deaths": [],
+        }
+        self._cur_frame_round = {
+            "round": round_index,
+            "map": map_info,
+            "winner_id": None,
+            "duration_sec": 0.0,
+            "frames": [],
+        }
+        self._prev_powerups_key = ""
+        self._prev_hazards_key = ""
+        self._prev_warnings_key = ""
+        self._last_keyframe_time = -1e9
+        self._last_pre_death_time = -1e9
+        self._pre_death_ring.clear()
+
+    def _encode_full_frame(self, step: StepResult) -> list[Any]:
+        snap = step.state_snapshot
+        flags = (
+            (1 if step.sudden_death else 0)
+            | (2 if snap.get("wall_blink") else 0)
+            | (4 if step.walls_dissolved else 0)
+            | (8 if step.round_over else 0)
+            | (16 if step.match_over else 0)
+        )
+
+        tank_by_id = {t["id"]: t for t in snap["tanks"]}
+        tanks_arr: list[list[Any]] = []
+        for pid in self._participant_order:
+            t = tank_by_id.get(pid)
+            if t is None:
+                tanks_arr.append([0.0, 0.0, 0.0, 0, 0, 0, None, 0, 0, 0, 0, 0.0, 0, 0, 0])
+                continue
+            weapon_id = t["active_weapon"]["id"] if t.get("active_weapon") else None
+            shield_stacks = next(
+                (int(b["stacks"]) for b in t.get("buffs", []) if b["id"] == "shield"),
+                0,
+            )
+            tanks_arr.append(
+                [
+                    round(float(t["x"]), 1),
+                    round(float(t["y"]), 1),
+                    round(float(t["angle"]), 3),
+                    int(t["hp"]),
+                    int(t.get("ammo", 0)),
+                    1 if t["alive"] else 0,
+                    weapon_id,
+                    shield_stacks,
+                    int(t.get("kills", 0)),
+                    int(t.get("deaths", 0)),
+                    int(t.get("wins", 0)),
+                    round(float(t.get("score", 0.0)), 1),
+                    1 if float(t.get("hit_flash_timer", 0.0)) > 0.0 else 0,
+                    1 if float(t.get("invuln_timer", 0.0)) > 0.0 else 0,
+                    int(t.get("suicides", 0)),
+                ]
+            )
+
+        bullets_arr = [
+            [
+                round(float(b["x"]), 1),
+                round(float(b["y"]), 1),
+                self._participant_idx.get(b.get("owner_id", ""), -1),
+            ]
+            for b in snap.get("bullets", [])
+        ]
+
+        # Delta-encode slow-changing arena layers (null when unchanged from previous frame)
+        pu_list = [
+            [p["id"], p["item_type"], round(float(p["x"]), 1), round(float(p["y"]), 1)]
+            for p in snap.get("powerups", [])
+        ]
+        pu_key = json.dumps(pu_list, separators=(",", ":"))
+        pu_out: list[Any] | None = None if pu_key == self._prev_powerups_key else pu_list
+        self._prev_powerups_key = pu_key
+
+        hz_list = snap.get("hazard_cells", [])
+        hz_key = json.dumps(hz_list, separators=(",", ":"))
+        hz_out: list[Any] | None = None if hz_key == self._prev_hazards_key else hz_list
+        self._prev_hazards_key = hz_key
+
+        wn_list = snap.get("warning_cells", [])
+        wn_key = json.dumps(wn_list, separators=(",", ":"))
+        wn_out: list[Any] | None = None if wn_key == self._prev_warnings_key else wn_list
+        self._prev_warnings_key = wn_key
+
+        lasers_raw = snap.get("lasers", [])
+        lasers_out: list[Any] | None = (
+            [
+                [
+                    lf["shooter_id"],
+                    _round_points(lf["points"]),
+                    round(float(lf["remaining_time"]), 3),
+                    round(float(lf["duration"]), 3),
+                ]
+                for lf in lasers_raw
+            ]
+            if lasers_raw
+            else None
+        )
+
+        vis_events = [
+            ev
+            for ev in step.events
+            if ev.get("type")
+            in {
+                "tank_killed",
+                "laser_fired",
+                "powerup_picked",
+                "sudden_death_started",
+                "walls_dissolved",
+                "round_ended",
+            }
+        ]
+        events_out: list[dict[str, Any]] | None = vis_events if vis_events else None
+
+        return [
+            step.tick,
+            round(step.elapsed, 3),
+            round(step.time_left, 2),
+            flags,
+            tanks_arr,
+            bullets_arr,
+            pu_out,
+            hz_out,
+            wn_out,
+            lasers_out,
+            events_out,
+        ]
+
+    def record_step(self, step: StepResult) -> None:
+        if self._cur_round is None:
+            return
+        snap = step.state_snapshot
+        elapsed = step.elapsed
+
+        if self._cur_frame_round is not None:
+            self._cur_frame_round["frames"].append(self._encode_full_frame(step))
+
+        # Maintain rolling 2.0s pre-death ring buffer sampled every 0.25s
+        if elapsed - self._last_pre_death_time >= self.config.pre_death_keyframe_interval - 1e-6:
+            self._last_pre_death_time = elapsed
+            self._pre_death_ring.append(
+                {
+                    "tick": step.tick,
+                    "elapsed": round(elapsed, 3),
+                    "sudden_death": step.sudden_death,
+                    "tanks": [_compact_tank_snapshot(t) for t in snap["tanks"]],
+                    "bullets": [
+                        {"id": b["id"], "owner_id": b["owner_id"], "x": b["x"], "y": b["y"], "vx": b["vx"], "vy": b["vy"]}
+                        for b in snap["bullets"]
+                    ],
+                }
+            )
+
+        # Sample timeline keyframes every 0.5s
+        if elapsed - self._last_keyframe_time >= self.config.replay_keyframe_interval - 1e-6 or step.round_over:
+            self._last_keyframe_time = elapsed
+            self._cur_round["keyframes"].append(
+                {
+                    "tick": step.tick,
+                    "elapsed": round(elapsed, 3),
+                    "time_left": round(step.time_left, 3),
+                    "sudden_death": step.sudden_death,
+                    "walls_dissolved": step.walls_dissolved,
+                    "tanks": [_compact_tank_snapshot(t) for t in snap["tanks"]],
+                    "bullet_count": len(snap["bullets"]),
+                    "powerups": snap["powerups"],
+                    "hazard_count": len(snap["hazard_cells"]),
+                }
+            )
+
+        # Record notable events & death diagnosis slices
+        for ev in step.events:
+            ev_type = ev.get("type")
+            if ev_type in {
+                "tank_killed",
+                "laser_fired",
+                "powerup_picked",
+                "sudden_death_started",
+                "walls_dissolved",
+                "round_ended",
+            }:
+                self._cur_round["events"].append(ev)
+
+            if ev_type == "tank_killed":
+                cutoff = elapsed - self.config.pre_death_window_sec
+                pre_frames = [f for f in self._pre_death_ring if f["elapsed"] >= cutoff - 1e-6]
+                self._cur_round["deaths"].append(
+                    {
+                        "round": step.round_index,
+                        "tick": step.tick,
+                        "elapsed": round(elapsed, 3),
+                        "victim_id": ev.get("victim_id"),
+                        "killer_id": ev.get("killer_id"),
+                        "cause": ev.get("cause", "unknown"),
+                        "source": ev.get("source", "unknown"),
+                        "sudden_death": step.sudden_death,
+                        "pre_death_keyframes": pre_frames,
+                    }
+                )
+
+        if step.round_over:
+            self._cur_round["winner_id"] = step.round_winner_id
+            self._cur_round["duration_sec"] = round(elapsed, 3)
+            self._cur_round["sudden_death"] = step.sudden_death
+            self._cur_round["walls_dissolved"] = step.walls_dissolved
+            self.rounds.append(self._cur_round)
+            self._cur_round = None
+            if self._cur_frame_round is not None:
+                self._cur_frame_round["winner_id"] = step.round_winner_id
+                self._cur_frame_round["duration_sec"] = round(elapsed, 3)
+                self._frame_rounds.append(self._cur_frame_round)
+                self._cur_frame_round = None
+            self.final_standings = step.standings
+
+    def set_bot_stats(self, bot_stats: dict[str, dict[str, Any]]) -> None:
+        self.bot_errors = bot_stats
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "match_id": self.match_id,
+            "created_at": self.created_at,
+            "seed": self.seed,
+            "mode_id": self.config.mode.mode_id,
+            "config": self.config.model_dump(),
+            "participants": [p.model_dump() for p in self.config.participants],
+            "rounds": self.rounds,
+            "bot_errors": self.bot_errors,
+            "final_standings": self.final_standings,
+            "has_frames": len(self._frame_rounds) > 0,
+        }
+
+    def to_frames_dict(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "match_id": self.match_id,
+            "created_at": self.created_at,
+            "mode_id": self.config.mode.mode_id,
+            "dt": self.config.physics.dt,
+            "tank_max_hp": self.config.physics.tank_max_hp,
+            "max_ammo": self.config.physics.max_ammo,
+            "participants": [p.model_dump() for p in self.config.participants],
+            "final_standings": self.final_standings,
+            "rounds": self._frame_rounds,
+        }
+
+    def save(self, replays_dir: Path) -> Path:
+        replays_dir.mkdir(parents=True, exist_ok=True)
+        out_path = replays_dir / f"{self.match_id}.replay.json"
+        out_path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        if self._frame_rounds:
+            frames_path = replays_dir / f"{self.match_id}.frames.json.gz"
+            raw = json.dumps(self.to_frames_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            with gzip.open(frames_path, "wb", compresslevel=6) as f:
+                f.write(raw)
+        return out_path

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tank-arena"
+version = "0.1.0"
+description = "Tank Arena — Deterministic 2D Tank Maze Battle Platform & AI Benchmark"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26,<3.0",
+    "pydantic>=2.0,<3.0",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "websockets>=12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+arena-cli = "tank_arena.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+include = ["tank_arena*", "tank_arena_sdk*"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend"]
+asyncio_mode = "auto"
+markers = [
+    "tier1: E2E Tier 1 feature coverage tests",
+    "tier2: E2E Tier 2 boundary tests",
+    "tier3: E2E Tier 3 pairwise tests",
+    "tier4: E2E Tier 4 workflow tests",
+    "feature: Feature ID marker",
+]
