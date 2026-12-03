@@ -6,6 +6,7 @@ import type {
   PowerUpMeta,
   ReplayFramesPayload,
   ReplayListItem,
+  ServerGameConfig,
   WsControlMessage,
 } from '../types/arena';
 import { normalizeBotDescriptors } from '../utils/matchConfig';
@@ -33,6 +34,12 @@ async function readJsonOrThrow<T>(res: Response): Promise<T> {
     throw new Error(detail);
   }
   return (await res.json()) as T;
+}
+
+export async function fetchGameConfig(signal?: AbortSignal): Promise<ServerGameConfig | null> {
+  const res = await fetch('/api/config', { signal });
+  const data = await readJsonOrThrow<{ config?: ServerGameConfig }>(res);
+  return data.config ?? null;
 }
 
 export async function fetchModes(signal?: AbortSignal): Promise<ModeMeta[]> {

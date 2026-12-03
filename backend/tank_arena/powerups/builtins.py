@@ -212,6 +212,7 @@ class LaserPowerUp(BasePowerUp):
             "charges": cfg.laser.charges,
             "max_length_cells": cfg.laser.max_length_cells,
             "max_bounces": cfg.laser.max_bounces,
+            "charge_duration": cfg.laser.charge_duration,
         }
 
     def on_pickup(
@@ -227,22 +228,36 @@ class LaserPowerUp(BasePowerUp):
             charges=cfg.laser.charges,
         )
 
-    def on_fire(
+    def _trace_guide_points(
+        self,
+        world: WorldState,
+        tank: TankState,
+        cfg: PowerUpConfig,
+    ) -> list[list[float]]:
+        max_len_px = cfg.laser.max_length_cells * world.cell_size
+        trace = trace_laser_beam(
+            origin_x=tank.x,
+            origin_y=tank.y,
+            angle=tank.angle,
+            walls=world.walls,
+            targets=[],
+            max_length=max_len_px,
+            max_bounces=cfg.laser.max_bounces,
+        )
+        return [[round(px, 2), round(py, 2)] for px, py in trace.points]
+
+    def _fire_laser_beam(
         self,
         world: WorldState,
         tank: TankState,
         cfg: PowerUpConfig,
         engine: SimulationEngine,
-    ) -> bool:
-        if tank.fire_cooldown > 0.0:
-            return True
+    ) -> None:
         weapon = tank.active_weapon
-        if weapon is None or weapon.id != self.item_id:
-            return False
+        if not tank.alive or weapon is None or weapon.id != self.item_id:
+            return
 
         phys = engine.config.physics
-        origin_x = tank.x
-        origin_y = tank.y
         targets = [
             CircleTarget(target_id=t.id, x=t.x, y=t.y, radius=phys.tank_radius)
             for t in world.tanks.values()
@@ -250,8 +265,8 @@ class LaserPowerUp(BasePowerUp):
         ]
         max_len_px = cfg.laser.max_length_cells * world.cell_size
         trace = trace_laser_beam(
-            origin_x=origin_x,
-            origin_y=origin_y,
+            origin_x=tank.x,
+            origin_y=tank.y,
             angle=tank.angle,
             walls=world.walls,
             targets=targets,
@@ -302,6 +317,36 @@ class LaserPowerUp(BasePowerUp):
             tank.active_weapon = None
         else:
             weapon.charges = charges
+
+    def on_fire(
+        self,
+        world: WorldState,
+        tank: TankState,
+        cfg: PowerUpConfig,
+        engine: SimulationEngine,
+    ) -> bool:
+        if tank.fire_cooldown > 0.0:
+            return True
+        weapon = tank.active_weapon
+        if weapon is None or weapon.id != self.item_id:
+            return False
+        if weapon.charge_timer > 0.0:
+            return True
+
+        if cfg.laser.charge_duration <= 0.0:
+            self._fire_laser_beam(world, tank, cfg, engine)
+            return True
+
+        weapon.charge_duration = cfg.laser.charge_duration
+        weapon.charge_timer = cfg.laser.charge_duration
+        weapon.charge_just_started = True
+        weapon.aim_points = self._trace_guide_points(world, tank, cfg)
+        engine.emit_event(
+            "laser_charging",
+            shooter_id=tank.id,
+            duration=cfg.laser.charge_duration,
+            points=weapon.aim_points,
+        )
         return True
 
     def on_tick(
@@ -315,6 +360,28 @@ class LaserPowerUp(BasePowerUp):
         weapon = tank.active_weapon
         if weapon is None or weapon.id != self.item_id:
             return
+        if not tank.alive:
+            weapon.charge_timer = 0.0
+            weapon.charge_duration = 0.0
+            weapon.aim_points = []
+            weapon.charge_just_started = False
+            return
+
+        if weapon.charge_timer > 0.0:
+            if weapon.charge_just_started:
+                weapon.charge_just_started = False
+                weapon.aim_points = self._trace_guide_points(world, tank, cfg)
+                return
+            weapon.charge_timer -= dt
+            if weapon.charge_timer <= 1e-9:
+                weapon.charge_timer = 0.0
+                weapon.charge_duration = 0.0
+                weapon.aim_points = []
+                self._fire_laser_beam(world, tank, cfg, engine)
+            else:
+                weapon.aim_points = self._trace_guide_points(world, tank, cfg)
+            return
+
         weapon.remaining_time -= dt
         if weapon.remaining_time <= 0.0:
             self.on_expire(world, tank, engine)

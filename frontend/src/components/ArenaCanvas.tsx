@@ -276,18 +276,48 @@ export function ArenaCanvas({
         }
       }
 
-      // 5. Active Laser Beams (from stateData.lasers and eventLasers)
+      // 5. Active Laser Beams & Charging Guide Lines
       const nowMs = performance.now();
       const allBeams: Array<{ points: Array<[number, number]>; alpha: number }> = [];
+      const guideByShooter = new Map<string, { points: Array<[number, number]>; progress: number }>();
+
       if (stateData?.lasers) {
         for (const l of stateData.lasers) {
           if (!l.points || l.points.length < 2) continue;
-          const dur = l.duration || 0.25;
+          const dur = l.duration || (l.kind === 'aim' ? 0.3 : 0.25);
           const rem = l.remaining_time ?? dur;
-          allBeams.push({
-            points: l.points.map(extractLaserPoint),
-            alpha: Math.max(0.15, Math.min(1, rem / dur)),
-          });
+          if (l.kind === 'aim') {
+            const progress = dur > 0 ? Math.max(0, Math.min(1, 1 - rem / dur)) : 1;
+            guideByShooter.set(l.shooter_id ?? `aim_${guideByShooter.size}`, {
+              points: l.points.map(extractLaserPoint),
+              progress,
+            });
+          } else {
+            allBeams.push({
+              points: l.points.map(extractLaserPoint),
+              alpha: Math.max(0.15, Math.min(1, rem / dur)),
+            });
+          }
+        }
+      }
+      if (stateData?.tanks) {
+        for (const t of stateData.tanks) {
+          if (!t.alive) continue;
+          const aw = t.active_weapon;
+          if (
+            aw?.id === 'laser' &&
+            (aw.charge_timer ?? 0) > 0 &&
+            aw.aim_points &&
+            aw.aim_points.length >= 2
+          ) {
+            const dur = aw.charge_duration || 0.3;
+            const rem = aw.charge_timer ?? 0;
+            const progress = dur > 0 ? Math.max(0, Math.min(1, 1 - rem / dur)) : 1;
+            guideByShooter.set(t.id, {
+              points: aw.aim_points.map(extractLaserPoint),
+              progress,
+            });
+          }
         }
       }
       for (const l of eventLasers) {
@@ -296,6 +326,35 @@ export function ArenaCanvas({
           points: l.points.map(extractLaserPoint),
           alpha: Math.max(0.15, Math.min(1, (l.expiresAt - nowMs) / l.durationMs)),
         });
+      }
+      for (const guide of guideByShooter.values()) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        guide.points.forEach(([wx, wy], i) => {
+          const [cx, cy] = worldToCanvas(wx, wy, layout);
+          if (i === 0) ctx.moveTo(cx, cy);
+          else ctx.lineTo(cx, cy);
+        });
+        ctx.strokeStyle = `rgba(219, 39, 119, ${(0.14 + 0.16 * guide.progress).toFixed(2)})`;
+        ctx.lineWidth = 5;
+        ctx.stroke();
+
+        ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = `rgba(219, 39, 119, ${(0.6 + 0.35 * guide.progress).toFixed(2)})`;
+        ctx.lineWidth = 1.6 + 0.8 * guide.progress;
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgba(219, 39, 119, ${(0.65 + 0.35 * guide.progress).toFixed(2)})`;
+        for (let i = 1; i < guide.points.length; i++) {
+          const [cx, cy] = worldToCanvas(guide.points[i][0], guide.points[i][1], layout);
+          ctx.beginPath();
+          ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
       for (const beam of allBeams) {
         ctx.save();
@@ -370,8 +429,30 @@ export function ArenaCanvas({
             ctx.restore();
           }
 
-          // Laser armed short aim sight
-          if (t.active_weapon?.id === 'laser') {
+          // Laser charging progress arc or idle short aim sight
+          const chargingGuide = guideByShooter.get(t.id);
+          if (chargingGuide) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(219, 39, 119, 0.25)';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.arc(px, py, cell * 0.24, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#db2777';
+            ctx.lineCap = 'round';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            ctx.arc(
+              px,
+              py,
+              cell * 0.24,
+              -Math.PI / 2,
+              -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, chargingGuide.progress),
+            );
+            ctx.stroke();
+            ctx.restore();
+          } else if (t.active_weapon?.id === 'laser') {
             ctx.save();
             ctx.strokeStyle = 'rgba(219, 39, 119, 0.45)';
             ctx.lineWidth = 1.4;

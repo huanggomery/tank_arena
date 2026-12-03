@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
+from typing import Any
 
 from tank_arena.cli.scaffold import init_contestant
 from tank_arena.controllers import find_repo_root
-from tank_arena.core.config import MatchConfig, MazeConfig, ModeConfig, ParticipantConfig, PhysicsConfig
+from tank_arena.core.config import CONFIG_ENV_VAR, ParticipantConfig, load_match_config
 from tank_arena.replay import run_headless_match
 
 PALETTE = ["#dc2626", "#d97706", "#16a34a", "#2563eb", "#9333ea", "#0891b2"]
@@ -38,17 +40,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
         for idx, bid in enumerate(bot_ids)
     ]
 
-    config = MatchConfig(
-        physics=PhysicsConfig(tank_max_hp=args.hp),
-        maze=MazeConfig(map_size=args.map_size),
-        mode=ModeConfig(
-            mode_id=args.mode,
-            ffa_num_rounds=args.rounds,
-            ffa_round_duration_sec=args.duration,
-            dm_duration_sec=args.duration,
-        ),
-        participants=participants,
-    )
+    overrides: dict[str, Any] = {
+        "participants": [p.model_dump() for p in participants],
+    }
+    if args.hp is not None:
+        overrides["physics"] = {"tank_max_hp": args.hp}
+    if args.map_size is not None:
+        overrides["maze"] = {"map_size": args.map_size}
+    mode_overrides: dict[str, Any] = {}
+    if args.mode is not None:
+        mode_overrides["mode_id"] = args.mode
+    if args.rounds is not None:
+        mode_overrides["ffa_num_rounds"] = args.rounds
+    if args.duration is not None:
+        mode_overrides["ffa_round_duration_sec"] = args.duration
+        mode_overrides["dm_duration_sec"] = args.duration
+    if mode_overrides:
+        overrides["mode"] = mode_overrides
+
+    config = load_match_config(overrides, repo_root=root, config_path=args.config)
 
     result = run_headless_match(
         config=config,
@@ -69,6 +79,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
+
+    if args.config:
+        os.environ[CONFIG_ENV_VAR] = str(Path(args.config).expanduser().resolve())
 
     uvicorn.run(
         "tank_arena.server.app:app",
@@ -92,15 +105,16 @@ def main(argv: list[str] | None = None) -> int:
     p_init.set_defaults(func=_cmd_init_contestant)
 
     p_run = sub.add_parser("run", help="Run a headless match and write replay JSON")
-    p_run.add_argument("--mode", choices=["free_for_all", "deathmatch"], default="free_for_all")
-    p_run.add_argument("--map-size", choices=["small", "medium", "large"], default="small")
-    p_run.add_argument("--rounds", type=int, default=3)
-    p_run.add_argument("--duration", type=float, default=30.0)
-    p_run.add_argument("--hp", type=int, default=1)
+    p_run.add_argument("--mode", choices=["free_for_all", "deathmatch"], default=None)
+    p_run.add_argument("--map-size", choices=["small", "medium", "large"], default=None)
+    p_run.add_argument("--rounds", type=int, default=None)
+    p_run.add_argument("--duration", type=float, default=None)
+    p_run.add_argument("--hp", type=int, default=None)
     p_run.add_argument("--seed", type=int, default=42)
     p_run.add_argument("--bots", default="baseline_random,baseline_greedy,baseline_bounce")
     p_run.add_argument("--no-save", action="store_true")
     p_run.add_argument("--repo-root", default=None)
+    p_run.add_argument("--config", default=None, help="Override game_config.toml path")
     p_run.set_defaults(func=_cmd_run)
 
     p_serve = sub.add_parser("serve", help="Start FastAPI real-time server")
@@ -113,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=["critical", "error", "warning", "info", "debug"],
         default="info",
     )
+    p_serve.add_argument("--config", default=None, help="Override game_config.toml path")
     p_serve.set_defaults(func=_cmd_serve)
 
     args = parser.parse_args(argv)

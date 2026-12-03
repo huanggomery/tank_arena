@@ -6,10 +6,10 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from tank_arena.controllers import discover_bots, find_repo_root
-from tank_arena.core.config import MatchConfig, PowerUpConfig
+from tank_arena.core.config import MatchConfig, find_game_config_path, load_match_config
 from tank_arena.modes import ModeRegistry
 from tank_arena.powerups import PowerUpRegistry
 from tank_arena.server.session import MatchSession
@@ -21,8 +21,12 @@ class CreateMatchEnvelope(BaseModel):
     save_replay: bool = True
 
 
-def create_app(repo_root: Path | None = None) -> FastAPI:
+def create_app(
+    repo_root: Path | None = None,
+    config_path: Path | str | None = None,
+) -> FastAPI:
     root = find_repo_root(repo_root)
+    explicit_config_path = Path(config_path) if config_path is not None else None
     app = FastAPI(title="Tank Arena API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
@@ -35,10 +39,22 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
     sessions: dict[str, MatchSession] = {}
     app.state.sessions = sessions
     app.state.repo_root = root
+    app.state.config_path = explicit_config_path
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        cfg_file = find_game_config_path(
+            repo_root=root, config_path=app.state.config_path
+        )
+        cfg = load_match_config(repo_root=root, config_path=app.state.config_path)
+        return {
+            "config": cfg.model_dump(),
+            "config_file": str(cfg_file) if cfg_file else None,
+        }
 
     @app.get("/api/modes")
     def list_modes() -> dict[str, Any]:
@@ -46,7 +62,8 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
 
     @app.get("/api/powerups")
     def list_powerups() -> dict[str, Any]:
-        return {"powerups": PowerUpRegistry.list_meta(PowerUpConfig())}
+        cfg = load_match_config(repo_root=root, config_path=app.state.config_path)
+        return {"powerups": PowerUpRegistry.list_meta(cfg.powerups)}
 
     @app.get("/api/bots")
     def list_bots() -> dict[str, Any]:
@@ -54,19 +71,30 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
 
     @app.post("/api/matches")
     def create_match(body: dict[str, Any]) -> dict[str, Any]:
-        if "config" in body and isinstance(body["config"], dict):
-            env = CreateMatchEnvelope.model_validate(body)
-            cfg, seed, save_replay = env.config, env.seed, env.save_replay
-        else:
-            cfg = MatchConfig.model_validate(body)
-            seed = int(body.get("seed", 0)) if isinstance(body.get("seed"), int) else 0
-            save_replay = bool(body.get("save_replay", True))
-
         try:
+            if "config" in body and isinstance(body["config"], dict):
+                config_overrides: dict[str, Any] = body["config"]
+                raw_seed = body.get("seed", 0)
+                seed = int(raw_seed) if raw_seed is not None else 0
+                save_replay = bool(body.get("save_replay", True))
+            else:
+                config_overrides = {
+                    k: v for k, v in body.items() if k not in ("seed", "save_replay")
+                }
+                seed = int(body.get("seed", 0)) if isinstance(body.get("seed"), int) else 0
+                save_replay = bool(body.get("save_replay", True))
+
+            cfg = load_match_config(
+                config_overrides,
+                repo_root=root,
+                config_path=app.state.config_path,
+            )
             session = MatchSession(
                 config=cfg, seed=seed, repo_root=root, save_replay=save_replay
             )
-        except (KeyError, FileNotFoundError, ValueError) as exc:
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        except (KeyError, FileNotFoundError, ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         sessions[session.match_id] = session

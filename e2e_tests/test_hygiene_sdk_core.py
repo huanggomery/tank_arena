@@ -644,6 +644,7 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert pu.laser.charges == 1
     assert pu.laser.max_length_cells == 12.0
     assert pu.laser.max_bounces == 5
+    assert pu.laser.charge_duration == 0.3
 
     mode = ModeConfig()
     assert mode.mode_id == "free_for_all"
@@ -658,7 +659,7 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert mode.ffa_suicide_weight == 1.0
     assert mode.ffa_flood_window_sec == 25.0
     assert mode.ffa_flood_warning_sec == 2.5
-    assert mode.ffa_safe_core_ratio == 0.30
+    assert mode.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
 
 
 @pytest.mark.tier1
@@ -822,7 +823,8 @@ def test_mode_and_powerup_config_validation_bounds() -> None:
 
     assert ModeConfig(dm_duration_sec=5.0, ffa_num_rounds=1, ffa_round_duration_sec=5.0).ffa_num_rounds == 1
     assert ModeConfig(dm_duration_sec=3600.0, ffa_num_rounds=600, ffa_round_duration_sec=600.0).ffa_num_rounds == 600
-    assert ModeConfig(ffa_safe_core_ratio=1.0).ffa_safe_core_ratio == 1.0
+    assert ModeConfig(ffa_flood_wave_safe_ratios=[1.0]).ffa_flood_wave_safe_ratios == [1.0]
+    assert ModeConfig(ffa_flood_wave_safe_ratios=[]).ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
     assert PowerUpConfig(max_on_map=0, first_spawn_delay=0.0).max_on_map == 0
 
     for kwargs in (
@@ -832,8 +834,8 @@ def test_mode_and_powerup_config_validation_bounds() -> None:
         {"ffa_num_rounds": 601},
         {"ffa_round_duration_sec": 4.9},
         {"ffa_round_duration_sec": 600.1},
-        {"ffa_safe_core_ratio": 0.0},
-        {"ffa_safe_core_ratio": 1.01},
+        {"ffa_flood_wave_safe_ratios": [0.0]},
+        {"ffa_flood_wave_safe_ratios": [1.01]},
         {"ffa_poison_damage": 0},
     ):
         with pytest.raises(ValidationError):

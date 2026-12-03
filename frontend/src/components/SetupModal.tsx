@@ -294,116 +294,9 @@ export function SetupModal({
               )}
             </div>
 
-            {/* Power-Ups Settings */}
-            <div className="p-2.5 rounded-lg bg-zinc-50 border border-[#d4d4d8] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">3. 随机道具系统</span>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <span className="text-zinc-500">启用</span>
-                  <input
-                    type="checkbox"
-                    checked={draft.powerupsEnabled}
-                    onChange={(e) => patch({ powerupsEnabled: e.target.checked })}
-                    className="w-3.5 h-3.5 accent-zinc-900"
-                  />
-                </label>
-              </div>
-              {draft.powerupsEnabled && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={draft.rapidFireEnabled}
-                        onChange={(e) => patch({ rapidFireEnabled: e.target.checked })}
-                        className="accent-zinc-900"
-                      />
-                      <span className="w-2.5 h-2.5 rounded-[2px] bg-orange-600 inline-block" />
-                      <strong>速射炮</strong>
-                    </label>
-                    <span className="font-mono text-zinc-600">
-                      <NumericInput
-                        min={1}
-                        max={60}
-                        value={draft.rapidFireDuration}
-                        onCommit={(v) => patch({ rapidFireDuration: v })}
-                        className="w-11 bg-white border border-[#d4d4d8] rounded px-1 text-center"
-                      />
-                      s · 5发
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={draft.shieldEnabled}
-                        onChange={(e) => patch({ shieldEnabled: e.target.checked })}
-                        className="accent-zinc-900"
-                      />
-                      <span className="w-2.5 h-2.5 rounded-[2px] bg-sky-600 inline-block" />
-                      <strong>保护罩</strong>
-                    </label>
-                    <span className="font-mono text-zinc-600">
-                      <NumericInput
-                        min={1}
-                        max={10}
-                        integer
-                        value={draft.shieldMaxHits}
-                        onCommit={(v) => patch({ shieldMaxHits: v })}
-                        className="w-10 bg-white border border-[#d4d4d8] rounded px-1 text-center"
-                      />
-                      次 ·
-                      <NumericInput
-                        min={1}
-                        max={60}
-                        value={draft.shieldDuration}
-                        onCommit={(v) => patch({ shieldDuration: v })}
-                        className="w-10 ml-1 bg-white border border-[#d4d4d8] rounded px-1 text-center"
-                      />
-                      s
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={draft.laserEnabled}
-                        onChange={(e) => patch({ laserEnabled: e.target.checked })}
-                        className="accent-zinc-900"
-                      />
-                      <span className="w-2.5 h-2.5 rounded-[2px] bg-pink-600 inline-block" />
-                      <strong>激光</strong>
-                    </label>
-                    <span className="font-mono text-zinc-600">
-                      <NumericInput
-                        min={2}
-                        max={30}
-                        value={draft.laserMaxLengthCells}
-                        onCommit={(v) => patch({ laserMaxLengthCells: v })}
-                        className="w-10 bg-white border border-[#d4d4d8] rounded px-1 text-center"
-                      />
-                      格·
-                      <NumericInput
-                        min={0}
-                        max={12}
-                        integer
-                        value={draft.laserMaxBounces}
-                        onCommit={(v) => patch({ laserMaxBounces: v })}
-                        className="w-9 bg-white border border-[#d4d4d8] rounded px-1 text-center"
-                      />
-                      折·
-                      <NumericInput
-                        min={1}
-                        max={60}
-                        value={draft.laserDuration}
-                        onCommit={(v) => patch({ laserDuration: v })}
-                        className="w-9 bg-white border border-[#d4d4d8] rounded px-1 text-center"
-                      />
-                      s
-                    </span>
-                  </div>
-                </div>
-              )}
+            <div className="p-2.5 rounded-lg bg-zinc-50 border border-[#d4d4d8] text-zinc-500">
+              速度、弹药、道具开关与参数、缩圈系数由项目根目录{' '}
+              <code className="font-mono text-zinc-800">game_config.toml</code> 统一配置。
             </div>
           </div>
 
@@ -411,7 +304,7 @@ export function SetupModal({
           <div className="md:col-span-6 space-y-2">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-zinc-500">4. 参战席位</span>
+                <span className="font-semibold text-zinc-500">3. 参战席位</span>
                 <span className="px-1.5 py-0.5 rounded bg-zinc-100 border border-[#d4d4d8] font-mono text-xs font-semibold text-zinc-700">
                   {draft.seats.length} / {MAX_PLAYERS}
                 </span>

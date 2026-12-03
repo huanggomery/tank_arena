@@ -22,6 +22,10 @@ class ActiveWeaponState:
     charges: int | None = None
     burst_remaining: int = 0
     burst_timer: float = 0.0
+    charge_timer: float = 0.0
+    charge_duration: float = 0.0
+    aim_points: list[list[float]] = field(default_factory=list)
+    charge_just_started: bool = False
 
 
 @dataclass

@@ -318,6 +318,7 @@ class SimulationEngine:
 
         if victim.hp <= 0:
             victim.alive = False
+            victim.active_weapon = None
             self.emit_event(
                 "tank_killed",
                 victim_id=victim.id,
@@ -629,23 +630,35 @@ class SimulationEngine:
                 tank.ammo_refill_timer = 0.0
 
             act = action_map.get(tank.id, Action())
-            nx, ny, nangle = step_tank_kinematics(
-                x=tank.x,
-                y=tank.y,
-                angle=tank.angle,
-                move=act.move,
-                turn=act.turn,
-                walls=self.world.walls,
-                arena_width=arena_w,
-                arena_height=arena_h,
-                dt=dt,
-                tank_radius=phys.tank_radius,
-                forward_speed=phys.forward_speed,
-                backward_speed=phys.backward_speed,
-                turn_speed=phys.turn_speed,
-                relaxation_passes=phys.wall_slide_iterations,
+            is_charging = (
+                tank.active_weapon is not None and tank.active_weapon.charge_timer > 0.0
             )
-            tank.x, tank.y, tank.angle = nx, ny, nangle
+            starting_laser_charge = (
+                act.fire
+                and tank.fire_cooldown <= 0.0
+                and tank.active_weapon is not None
+                and tank.active_weapon.id == "laser"
+                and tank.active_weapon.charge_timer <= 0.0
+                and self.config.powerups.laser.charge_duration > 0.0
+            )
+            if not is_charging and not starting_laser_charge:
+                nx, ny, nangle = step_tank_kinematics(
+                    x=tank.x,
+                    y=tank.y,
+                    angle=tank.angle,
+                    move=act.move,
+                    turn=act.turn,
+                    walls=self.world.walls,
+                    arena_width=arena_w,
+                    arena_height=arena_h,
+                    dt=dt,
+                    tank_radius=phys.tank_radius,
+                    forward_speed=phys.forward_speed,
+                    backward_speed=phys.backward_speed,
+                    turn_speed=phys.turn_speed,
+                    relaxation_passes=phys.wall_slide_iterations,
+                )
+                tank.x, tank.y, tank.angle = nx, ny, nangle
 
             if act.fire:
                 self._handle_fire(tank)
@@ -710,6 +723,8 @@ class SimulationEngine:
                 id=tank.active_weapon.id,
                 remaining_time=round(tank.active_weapon.remaining_time, 4),
                 charges=tank.active_weapon.charges,
+                charge_timer=round(tank.active_weapon.charge_timer, 4),
+                charge_duration=round(tank.active_weapon.charge_duration, 4),
             )
             if tank.active_weapon is not None
             else None
@@ -756,6 +771,8 @@ class SimulationEngine:
                             id=t.active_weapon.id,
                             remaining_time=round(t.active_weapon.remaining_time, 4),
                             charges=t.active_weapon.charges,
+                            charge_timer=round(t.active_weapon.charge_timer, 4),
+                            charge_duration=round(t.active_weapon.charge_duration, 4),
                         )
                         if t.active_weapon is not None
                         else None
@@ -905,6 +922,9 @@ class SimulationEngine:
                             "remaining_time": round(t.active_weapon.remaining_time, 3),
                             "charges": t.active_weapon.charges,
                             "burst_remaining": t.active_weapon.burst_remaining,
+                            "charge_timer": round(t.active_weapon.charge_timer, 3),
+                            "charge_duration": round(t.active_weapon.charge_duration, 3),
+                            "aim_points": t.active_weapon.aim_points,
                         }
                         if t.active_weapon is not None
                         else None

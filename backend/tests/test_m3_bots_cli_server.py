@@ -237,3 +237,157 @@ def test_deathmatch_all_dead_with_powerups_and_full_frames() -> None:
     )
     res = run_headless_match(cfg, seed=3, save_replay=False)
     assert res["rounds_played"] == 1
+
+
+def test_root_game_config_toml_loads_and_matches_defaults() -> None:
+    import tomllib
+    from tank_arena.core.config import find_game_config_path, load_match_config
+
+    repo_root = find_repo_root()
+    cfg_path = find_game_config_path(repo_root=repo_root)
+    assert cfg_path is not None and cfg_path.name == "game_config.toml"
+
+    with cfg_path.open("rb") as fh:
+        raw = tomllib.load(fh)
+
+    loaded = load_match_config(repo_root=repo_root)
+    assert loaded.physics.forward_speed == raw["physics"]["forward_speed"]
+    assert loaded.physics.turn_speed == raw["physics"]["turn_speed"]
+    assert loaded.physics.bullet_speed == raw["physics"]["bullet_speed"]
+    assert loaded.physics.bullet_lifetime == raw["physics"]["bullet_lifetime"]
+    assert loaded.physics.max_ammo == raw["physics"]["max_ammo"]
+    assert loaded.physics.fire_cooldown == raw["physics"]["fire_cooldown"]
+    assert loaded.physics.ammo_refill_interval == raw["physics"]["ammo_refill_interval"]
+    assert loaded.powerups.enabled == raw["powerups"]["enabled"]
+    assert loaded.mode.ffa_flood_window_sec == raw["mode"]["ffa_flood_window_sec"]
+    assert loaded.mode.ffa_flood_wave_safe_ratios == sorted(
+        raw["mode"]["ffa_flood_wave_safe_ratios"], reverse=True
+    )
+    assert loaded.mode.ffa_sudden_death_max_sec == raw["mode"]["ffa_sudden_death_max_sec"]
+    assert loaded.replay_keyframe_interval == raw["replay"]["replay_keyframe_interval"]
+
+
+def test_custom_toml_config_server_and_cli_merge(tmp_path: Path) -> None:
+    from tank_arena.core.config import load_match_config
+
+    custom_toml = tmp_path / "custom_game_config.toml"
+    custom_toml.write_text(
+        """
+[physics]
+forward_speed = 210.0
+backward_speed = 130.0
+turn_speed = 4.2
+bullet_speed = 320.0
+bullet_lifetime = 4.5
+max_ammo = 8
+fire_cooldown = 0.15
+ammo_refill_interval = 0.9
+
+[powerups]
+enabled = false
+first_spawn_delay = 2.0
+spawn_interval = 6.0
+max_on_map = 5
+
+[powerups.rapid_fire]
+enabled = true
+duration = 12.0
+burst_count = 7
+burst_interval = 0.04
+
+[powerups.laser]
+charge_duration = 0.45
+
+[mode]
+ffa_flood_window_sec = 30.0
+ffa_flood_warning_sec = 3.5
+ffa_flood_wave_safe_ratios = [0.75, 0.55, 0.40]
+ffa_poison_tick_interval = 0.25
+ffa_poison_damage = 2
+ffa_sudden_death_blink_sec = 1.5
+ffa_sudden_death_max_sec = 60.0
+""",
+        encoding="utf-8",
+    )
+
+    loaded = load_match_config(config_path=custom_toml)
+    assert loaded.physics.forward_speed == 210.0
+    assert loaded.physics.backward_speed == 130.0
+    assert loaded.physics.turn_speed == 4.2
+    assert loaded.physics.bullet_speed == 320.0
+    assert loaded.physics.bullet_lifetime == 4.5
+    assert loaded.physics.max_ammo == 8
+    assert loaded.physics.fire_cooldown == 0.15
+    assert loaded.physics.ammo_refill_interval == 0.9
+    assert loaded.powerups.enabled is False
+    assert loaded.powerups.rapid_fire.duration == 12.0
+    assert loaded.powerups.laser.charge_duration == 0.45
+    assert loaded.mode.ffa_flood_window_sec == 30.0
+    assert loaded.mode.ffa_flood_warning_sec == 3.5
+    assert loaded.mode.ffa_flood_wave_safe_ratios == [0.75, 0.55, 0.40]
+    assert loaded.mode.ffa_poison_tick_interval == 0.25
+    assert loaded.mode.ffa_poison_damage == 2
+
+    repo_root = find_repo_root()
+    app = create_app(repo_root=repo_root, config_path=custom_toml)
+    client = TestClient(app)
+
+    r_cfg = client.get("/api/config")
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["config"]["physics"]["forward_speed"] == 210.0
+    assert r_cfg.json()["config"]["powerups"]["enabled"] is False
+
+    from tank_arena.powerups import PowerUpRegistry
+
+    assert PowerUpRegistry.enabled_items(loaded.powerups) == []
+
+    r_pu = client.get("/api/powerups")
+    assert r_pu.status_code == 200
+    pu_by_id = {p["id"]: p for p in r_pu.json()["powerups"]}
+    assert pu_by_id["rapid_fire"]["defaults"]["duration"] == 12.0
+    assert pu_by_id["rapid_fire"]["defaults"]["burst_count"] == 7
+
+    # Partial UI payload should merge onto custom_toml without clobbering infrequent fields
+    r_match = client.post(
+        "/api/matches",
+        json={
+            "config": {
+                "physics": {"tank_max_hp": 3, "self_damage_enabled": False},
+                "maze": {"map_size": "medium"},
+                "mode": {"mode_id": "free_for_all", "ffa_num_rounds": 2, "ffa_round_duration_sec": 45},
+                "participants": [
+                    {"id": "g1", "name": "greedy", "role": "bot", "color": "#16a34a", "bot_id": "greedy"},
+                    {"id": "b1", "name": "bounce", "role": "bot", "color": "#2563eb", "bot_id": "bounce"},
+                ],
+            },
+            "seed": 11,
+            "save_replay": False,
+        },
+    )
+    assert r_match.status_code == 200
+    mcfg = r_match.json()["config"]
+    assert mcfg["physics"]["tank_max_hp"] == 3
+    assert mcfg["physics"]["self_damage_enabled"] is False
+    assert mcfg["physics"]["forward_speed"] == 210.0
+    assert mcfg["physics"]["max_ammo"] == 8
+    assert mcfg["maze"]["cols"] == 10
+    assert mcfg["maze"]["rows"] == 7
+    assert mcfg["powerups"]["enabled"] is False
+    assert mcfg["mode"]["ffa_flood_window_sec"] == 30.0
+    assert mcfg["mode"]["ffa_flood_wave_safe_ratios"] == [0.75, 0.55, 0.40]
+
+    rc = cli_main(
+        [
+            "run",
+            "--config",
+            str(custom_toml),
+            "--rounds",
+            "1",
+            "--duration",
+            "5",
+            "--no-save",
+            "--repo-root",
+            str(repo_root),
+        ]
+    )
+    assert rc == 0

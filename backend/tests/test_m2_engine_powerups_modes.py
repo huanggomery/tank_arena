@@ -4,6 +4,9 @@ import ast
 from collections import deque
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 from tank_arena.core.config import (
     LaserConfig,
     MatchConfig,
@@ -160,16 +163,65 @@ def test_powerups_rapid_fire_shield_laser_and_slots() -> None:
         eng.step({"p1": Action(), "p2": Action()})
     assert p1.active_weapon is None
 
-    # Laser firing hits enemy & pierces
+    # Laser firing charges for 0.3s (locking movement/turn + exposing guide line), then fires
     eng.world.walls = [w for w in eng.world.walls if not w.is_inner]
     p1.x, p1.y, p1.angle = 100.0, 200.0, 0.0
     p2.x, p2.y, p2.hp = 350.0, 200.0, 2
     eng.world.powerups.append(PowerUpPickup(id="pu4", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
     eng.step({"p1": Action(), "p2": Action()})
+    res = eng.step({"p1": Action(move=1, turn=1, fire=True), "p2": Action()})
+    assert any(ev["type"] == "laser_charging" for ev in res.events)
+    assert not any(ev["type"] == "laser_fired" for ev in res.events)
+    assert p1.x == 100.0 and p1.y == 200.0 and p1.angle == 0.0
+    assert p2.hp == 2
+    p1_snap = next(t for t in res.state_snapshot["tanks"] if t["id"] == "p1")
+    assert p1_snap["active_weapon"]["charge_timer"] == 0.3
+    assert len(p1_snap["active_weapon"]["aim_points"]) >= 2
+
+    # During charge, p1 cannot move or turn; fires on the 18th tick (0.3s elapsed)
+    fired_res = None
+    for _ in range(17):
+        step_res = eng.step({"p1": Action(move=1, turn=1), "p2": Action()})
+        assert p1.x == 100.0 and p1.y == 200.0 and p1.angle == 0.0
+        assert not any(ev["type"] == "laser_fired" for ev in step_res.events)
+    fired_res = eng.step({"p1": Action(move=1, turn=1), "p2": Action()})
+    assert any(ev["type"] == "laser_fired" for ev in fired_res.events)
+    assert p2.hp == 1
+    assert p1.active_weapon is None
+
+    # If killed during laser charge, the laser does NOT fire
+    p1.fire_cooldown = 0.0
+    eng.world.powerups.append(PowerUpPickup(id="pu5", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
+    eng.step({"p1": Action(), "p2": Action()})
+    res_c = eng.step({"p1": Action(fire=True), "p2": Action()})
+    assert any(ev["type"] == "laser_charging" for ev in res_c.events)
+    for _ in range(5):
+        eng.step({"p1": Action(), "p2": Action()})
+    eng.apply_damage(p1, attacker_id="p2", amount=p1.hp, source="bullet", cause="direct_hit")
+    assert not p1.alive
+    assert p1.active_weapon is None
+    for _ in range(25):
+        post = eng.step({"p1": Action(), "p2": Action()})
+        assert not any(ev["type"] == "laser_fired" for ev in post.events)
+    assert p2.hp == 1
+
+
+def test_laser_zero_charge_duration_fires_immediately() -> None:
+    cfg = _two_player_config(
+        physics=PhysicsConfig(tank_max_hp=2),
+        powerups=PowerUpConfig(enabled=True, laser=LaserConfig(charge_duration=0.0)),
+    )
+    eng = SimulationEngine(cfg, seed=11)
+    eng.world.walls = [w for w in eng.world.walls if not w.is_inner]
+    p1 = eng.world.tanks["p1"]
+    p2 = eng.world.tanks["p2"]
+    p1.x, p1.y, p1.angle = 100.0, 200.0, 0.0
+    p2.x, p2.y, p2.hp = 350.0, 200.0, 2
+    eng.world.powerups.append(PowerUpPickup(id="pu_instant", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
+    eng.step({"p1": Action(), "p2": Action()})
     res = eng.step({"p1": Action(fire=True), "p2": Action()})
     assert any(ev["type"] == "laser_fired" for ev in res.events)
     assert p2.hp == 1
-    assert p1.active_weapon is None
 
 
 def test_initial_spawns_maximize_separation() -> None:
@@ -271,3 +323,75 @@ def test_ffa_bfs_flood_connectivity_and_forced_sudden_death() -> None:
     assert eng.world.walls_dissolved
     assert not eng.world.wall_blink
     assert all(not w.is_inner for w in eng.world.walls)
+
+
+def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
+    # Invalid wave ratios must be rejected
+    for bad in ([0.0], [1.2], [-0.1]):
+        with pytest.raises(ValidationError):
+            ModeConfig(ffa_flood_wave_safe_ratios=bad)
+
+    # Empty list falls back to [0.70, 0.50, 0.30]
+    assert ModeConfig(ffa_flood_wave_safe_ratios=[]).ffa_flood_wave_safe_ratios == [
+        0.70,
+        0.50,
+        0.30,
+    ]
+
+    # Ratios are normalized to descending order
+    norm = ModeConfig(ffa_flood_wave_safe_ratios=[0.30, 0.70, 0.50])
+    assert norm.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
+
+    # On a large maze (13x9 = 117 cells), wave 1 with [0.70, 0.50, 0.30] should shrink ~30% at once
+    cfg = _two_player_config(
+        maze=MazeConfig(map_size="large"),
+        mode=ModeConfig(
+            mode_id="free_for_all",
+            ffa_num_rounds=1,
+            ffa_round_duration_sec=30.0,
+            ffa_flood_window_sec=25.0,
+            ffa_flood_warning_sec=2.5,
+            ffa_flood_wave_safe_ratios=[0.70, 0.50, 0.30],
+        ),
+        powerups=PowerUpConfig(enabled=False),
+    )
+    eng = SimulationEngine(cfg, seed=42)
+    cx, cy = eng.maze.cell_center(*eng.maze.safe_center)
+    eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
+    eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
+
+    wave_hazard_counts: list[int] = []
+    prev_count = 0
+    for _ in range(30 * 60):
+        res = eng.step({"p1": Action(), "p2": Action()})
+        cur_count = len(res.state_snapshot["hazard_cells"])
+        if cur_count != prev_count:
+            assert cur_count > prev_count
+            wave_hazard_counts.append(cur_count)
+            prev_count = cur_count
+        if eng.world.sudden_death:
+            break
+
+    total_cells = eng.maze.cols * eng.maze.rows
+    assert len(wave_hazard_counts) == len(eng.mode._wave_thresholds) >= 2  # type: ignore[attr-defined]
+    assert len(wave_hazard_counts) < (eng.maze.max_bfs_dist - eng.mode._safe_core_dist)  # type: ignore[attr-defined]
+    # First wave alone should shrink substantially (~30% of map, far more than a few tip cells)
+    assert wave_hazard_counts[0] >= int(total_cells * 0.20)
+    assert wave_hazard_counts[-1] <= total_cells - int(total_cells * 0.30)
+
+    # Distinct targets produce one wave per distinct threshold, with final ratio controlling core size
+    cfg_3 = _two_player_config(
+        maze=MazeConfig(map_size="large"),
+        mode=ModeConfig(
+            mode_id="free_for_all",
+            ffa_num_rounds=1,
+            ffa_round_duration_sec=30.0,
+            ffa_flood_window_sec=25.0,
+            ffa_flood_warning_sec=2.5,
+            ffa_flood_wave_safe_ratios=[0.80, 0.60, 0.20],
+        ),
+        powerups=PowerUpConfig(enabled=False),
+    )
+    eng_3 = SimulationEngine(cfg_3, seed=42)
+    assert len(eng_3.mode._wave_thresholds) == 3  # type: ignore[attr-defined]
+    assert eng_3.mode._safe_core_dist < eng.mode._safe_core_dist  # type: ignore[attr-defined]

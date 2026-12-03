@@ -24,6 +24,7 @@ class FreeForAllMode(BaseGameMode):
         self._elim_counter: int = 0
         self._placement_points: dict[str, float] = {}
         self._safe_core_dist: int = 0
+        self._wave_thresholds: list[int] = []
         self._sudden_death_elapsed: float = 0.0
         self._round_finalized: bool = False
 
@@ -59,15 +60,63 @@ class FreeForAllMode(BaseGameMode):
             self._placement_points.setdefault(tid, 0.0)
             world.tanks[tid].eliminated_order = None
 
-        # Compute BFS distance threshold preserving ~safe_core_ratio (default 30%) of cells
+        # Compute final safe core BFS threshold from the last entry in ffa_flood_wave_safe_ratios
+        ratios = config.mode.ffa_flood_wave_safe_ratios or list(
+            config.mode.DEFAULT_FFA_WAVE_SAFE_RATIOS
+        )
+        final_ratio = ratios[-1]
         total_cells = maze.cols * maze.rows
-        min_core_cells = max(1, math.ceil(total_cells * config.mode.ffa_safe_core_ratio))
+        min_core_cells = max(1, math.ceil(total_cells * final_ratio))
         self._safe_core_dist = maze.max_bfs_dist
         for d in range(maze.max_bfs_dist + 1):
             count = sum(1 for dist in maze.bfs_dist.values() if dist <= d)
             if count >= min_core_cells:
                 self._safe_core_dist = d
                 break
+        self._wave_thresholds = self._build_wave_thresholds(maze, ratios)
+
+    def _build_wave_thresholds(
+        self,
+        maze: MazeData,
+        ratios: list[float],
+    ) -> list[int]:
+        """Map ffa_flood_wave_safe_ratios to strictly decreasing BFS distance cutoffs."""
+        if maze.max_bfs_dist <= self._safe_core_dist:
+            return []
+
+        total_cells = maze.cols * maze.rows
+        cells_within = [
+            sum(1 for dist in maze.bfs_dist.values() if dist <= d)
+            for d in range(maze.max_bfs_dist + 1)
+        ]
+
+        thresholds: list[int] = []
+        final_ratio = ratios[-1]
+        candidates = range(self._safe_core_dist, maze.max_bfs_dist)
+
+        for ratio in ratios:
+            if ratio <= final_ratio + 1e-9:
+                chosen_d = self._safe_core_dist
+            else:
+                target_cells = total_cells * ratio
+                chosen_d = min(
+                    candidates,
+                    key=lambda d: (abs(cells_within[d] - target_cells), d),
+                )
+            if not thresholds or chosen_d < thresholds[-1]:
+                thresholds.append(chosen_d)
+
+        if not thresholds or thresholds[-1] > self._safe_core_dist:
+            thresholds.append(self._safe_core_dist)
+        return thresholds
+
+    def _wave_index_for_dist(self, dist: int) -> int | None:
+        if dist <= self._safe_core_dist:
+            return None
+        for idx, threshold in enumerate(self._wave_thresholds):
+            if dist > threshold:
+                return idx
+        return None
 
     def _recompute_score(self, tank: TankState, config: MatchConfig) -> None:
         mc = config.mode
@@ -123,7 +172,7 @@ class FreeForAllMode(BaseGameMode):
             return
 
         flood_elapsed = window if world.sudden_death else max(0.0, window - world.time_left)
-        total_waves = max(0, maze.max_bfs_dist - self._safe_core_dist)
+        total_waves = len(self._wave_thresholds)
         if total_waves <= 0:
             world.hazard_cells = []
             world.warning_cells = []
@@ -137,9 +186,9 @@ class FreeForAllMode(BaseGameMode):
         warnings: list[tuple[int, int]] = []
 
         for (c, r), dist in sorted(maze.bfs_dist.items()):
-            if dist <= self._safe_core_dist:
+            wave_idx = self._wave_index_for_dist(dist)
+            if wave_idx is None:
                 continue
-            wave_idx = maze.max_bfs_dist - dist  # 0 = outermost layer
             warn_start = wave_idx * wave_step
             hazard_start = warn_start + warn_sec
             if flood_elapsed >= hazard_start:

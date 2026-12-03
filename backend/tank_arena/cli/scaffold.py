@@ -133,7 +133,7 @@ BACKEND_DIR = REPO_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from tank_arena.core.config import MatchConfig, ModeConfig, ParticipantConfig
+from tank_arena.core.config import ParticipantConfig, load_match_config
 from tank_arena.replay import run_headless_match
 
 
@@ -146,19 +146,22 @@ def main() -> int:
     parser.add_argument("--no-save", action="store_true", help="Do not write replay JSON")
     args = parser.parse_args()
 
-    config = MatchConfig(
-        mode=ModeConfig(
-            mode_id=args.mode,
-            ffa_num_rounds=args.rounds,
-            ffa_round_duration_sec=args.duration,
-            dm_duration_sec=args.duration,
-        ),
-        participants=[
-            ParticipantConfig(id=CONTESTANT_NAME, name=CONTESTANT_NAME, role="bot", color="#dc2626", bot_id=CONTESTANT_NAME),
-            ParticipantConfig(id="baseline_random", name="baseline_random", role="bot", color="#16a34a", bot_id="baseline_random"),
-            ParticipantConfig(id="baseline_greedy", name="baseline_greedy", role="bot", color="#2563eb", bot_id="baseline_greedy"),
-            ParticipantConfig(id="baseline_bounce", name="baseline_bounce", role="bot", color="#9333ea", bot_id="baseline_bounce"),
-        ],
+    config = load_match_config(
+        {{
+            "mode": {{
+                "mode_id": args.mode,
+                "ffa_num_rounds": args.rounds,
+                "ffa_round_duration_sec": args.duration,
+                "dm_duration_sec": args.duration,
+            }},
+            "participants": [
+                ParticipantConfig(id=CONTESTANT_NAME, name=CONTESTANT_NAME, role="bot", color="#dc2626", bot_id=CONTESTANT_NAME).model_dump(),
+                ParticipantConfig(id="baseline_random", name="baseline_random", role="bot", color="#16a34a", bot_id="baseline_random").model_dump(),
+                ParticipantConfig(id="baseline_greedy", name="baseline_greedy", role="bot", color="#2563eb", bot_id="baseline_greedy").model_dump(),
+                ParticipantConfig(id="baseline_bounce", name="baseline_bounce", role="bot", color="#9333ea", bot_id="baseline_bounce").model_dump(),
+            ],
+        }},
+        repo_root=REPO_ROOT,
     )
 
     result = run_headless_match(

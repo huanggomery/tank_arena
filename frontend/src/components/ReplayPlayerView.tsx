@@ -148,11 +148,12 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
       }));
 
       const lasers: LaserBeamDto[] = lasersRaw
-        ? lasersRaw.map(([shooterId, points, remaining, duration]) => ({
+        ? lasersRaw.map(([shooterId, points, remaining, duration, kind]) => ({
             shooter_id: shooterId,
             points,
             remaining_time: remaining,
             duration,
+            kind: kind === 'aim' ? 'aim' : 'beam',
           }))
         : [];
 

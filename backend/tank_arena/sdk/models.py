@@ -21,6 +21,8 @@ class ActiveWeaponView(BaseModel):
     id: str
     remaining_time: float
     charges: int | None = None
+    charge_timer: float = 0.0
+    charge_duration: float = 0.0
 
 
 class BuffView(BaseModel):

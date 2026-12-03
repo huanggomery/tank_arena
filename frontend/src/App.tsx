@@ -4,6 +4,7 @@ import {
   createMatch,
   deleteReplay,
   fetchBots,
+  fetchGameConfig,
   fetchModes,
   fetchPowerups,
   fetchReplays,
@@ -87,21 +88,27 @@ export function App() {
     }
   }, []);
 
-  // Load metadata, bots & replays on mount
+  // Load metadata, bots, config & replays on mount
   useEffect(() => {
     const ctrl = new AbortController();
     Promise.allSettled([
       fetchModes(ctrl.signal),
       fetchPowerups(ctrl.signal),
       fetchBots(ctrl.signal),
+      fetchGameConfig(ctrl.signal),
     ]).then((results) => {
       const botRes = results[2];
-      if (botRes.status === 'fulfilled' && botRes.value.length > 0) {
-        setBots(botRes.value);
+      const cfgRes = results[3];
+      const loadedBots =
+        botRes.status === 'fulfilled' && botRes.value.length > 0 ? botRes.value : null;
+      const loadedCfg = cfgRes.status === 'fulfilled' ? cfgRes.value : null;
+      if (loadedBots) {
+        setBots(loadedBots);
+      }
+      if (loadedBots || loadedCfg) {
         setDraft((prev) => ({
-          ...createDefaultMatchForm(botRes.value),
+          ...createDefaultMatchForm(loadedBots ?? bots, loadedCfg),
           modeId: prev.modeId,
-          tankMaxHp: prev.tankMaxHp,
         }));
       }
     });

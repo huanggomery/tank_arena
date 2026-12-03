@@ -8,6 +8,7 @@ import {
   type MatchConfigPayload,
   type ParticipantConfig,
   type ParticipantRole,
+  type ServerGameConfig,
 } from '../types/arena';
 
 export interface SeatDraft {
@@ -24,19 +25,6 @@ export interface MatchFormDraft {
   ffaNumRounds: number;
   ffaRoundDurationSec: number;
   dmDurationSec: number;
-  powerupsEnabled: boolean;
-  rapidFireEnabled: boolean;
-  rapidFireDuration: number;
-  rapidFireBurstCount: number;
-  rapidFireBurstInterval: number;
-  shieldEnabled: boolean;
-  shieldDuration: number;
-  shieldMaxHits: number;
-  laserEnabled: boolean;
-  laserDuration: number;
-  laserCharges: number;
-  laserMaxLengthCells: number;
-  laserMaxBounces: number;
   seats: SeatDraft[];
 }
 
@@ -93,7 +81,10 @@ export function clampInt(value: number, min: number, max: number, fallback: numb
   return Math.round(clampNumber(value, min, max, fallback));
 }
 
-export function createDefaultMatchForm(bots: BotDescriptor[] = FALLBACK_BOTS): MatchFormDraft {
+export function createDefaultMatchForm(
+  bots: BotDescriptor[] = FALLBACK_BOTS,
+  serverConfig?: ServerGameConfig | null,
+): MatchFormDraft {
   const safeBots = bots.length > 0 ? bots : FALLBACK_BOTS;
   const contestants = safeBots.filter((b) => b.source === 'contestant');
   const pool = contestants.length > 0 ? [...contestants, ...safeBots] : safeBots;
@@ -103,26 +94,13 @@ export function createDefaultMatchForm(bots: BotDescriptor[] = FALLBACK_BOTS): M
   };
 
   return {
-    modeId: 'free_for_all',
-    mapSize: 'small',
-    tankMaxHp: 1,
-    selfDamageEnabled: true,
-    ffaNumRounds: 10,
-    ffaRoundDurationSec: 90,
-    dmDurationSec: 180,
-    powerupsEnabled: true,
-    rapidFireEnabled: true,
-    rapidFireDuration: 7,
-    rapidFireBurstCount: 5,
-    rapidFireBurstInterval: 0.06,
-    shieldEnabled: true,
-    shieldDuration: 7,
-    shieldMaxHits: 3,
-    laserEnabled: true,
-    laserDuration: 7,
-    laserCharges: 1,
-    laserMaxLengthCells: 12,
-    laserMaxBounces: 5,
+    modeId: serverConfig?.mode?.mode_id ?? 'free_for_all',
+    mapSize: serverConfig?.maze?.map_size ?? 'small',
+    tankMaxHp: clampInt(serverConfig?.physics?.tank_max_hp ?? 1, 1, 10, 1),
+    selfDamageEnabled: serverConfig?.physics?.self_damage_enabled ?? true,
+    ffaNumRounds: clampInt(serverConfig?.mode?.ffa_num_rounds ?? 10, 1, 600, 10),
+    ffaRoundDurationSec: clampNumber(serverConfig?.mode?.ffa_round_duration_sec ?? 90, 5, 600, 90),
+    dmDurationSec: clampNumber(serverConfig?.mode?.dm_duration_sec ?? 180, 5, 3600, 180),
     seats: [
       { uid: 'seat_1', selection: 'human_p1', color: TANK_PALETTE[0] },
       { uid: 'seat_2', selection: 'human_p2', color: TANK_PALETTE[1] },
@@ -252,27 +230,6 @@ export function buildMatchConfigPayload(
     },
     maze: {
       map_size: draft.mapSize,
-    },
-    powerups: {
-      enabled: Boolean(draft.powerupsEnabled),
-      rapid_fire: {
-        enabled: Boolean(draft.rapidFireEnabled),
-        duration: clampNumber(draft.rapidFireDuration, 1, 60, 7),
-        burst_count: clampInt(draft.rapidFireBurstCount, 1, 20, 5),
-        burst_interval: clampNumber(draft.rapidFireBurstInterval, 0.02, 0.5, 0.06),
-      },
-      shield: {
-        enabled: Boolean(draft.shieldEnabled),
-        duration: clampNumber(draft.shieldDuration, 1, 60, 7),
-        max_hits: clampInt(draft.shieldMaxHits, 1, 10, 3),
-      },
-      laser: {
-        enabled: Boolean(draft.laserEnabled),
-        duration: clampNumber(draft.laserDuration, 1, 60, 7),
-        charges: clampInt(draft.laserCharges, 1, 5, 1),
-        max_length_cells: clampNumber(draft.laserMaxLengthCells, 1, 30, 12),
-        max_bounces: clampInt(draft.laserMaxBounces, 0, 12, 5),
-      },
     },
     mode: {
       mode_id: draft.modeId,

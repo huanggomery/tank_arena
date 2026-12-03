@@ -162,19 +162,35 @@ class ReplayRecorder:
         self._prev_warnings_key = wn_key
 
         lasers_raw = snap.get("lasers", [])
-        lasers_out: list[Any] | None = (
+        laser_entries: list[list[Any]] = [
             [
-                [
-                    lf["shooter_id"],
-                    _round_points(lf["points"]),
-                    round(float(lf["remaining_time"]), 3),
-                    round(float(lf["duration"]), 3),
-                ]
-                for lf in lasers_raw
+                lf["shooter_id"],
+                _round_points(lf["points"]),
+                round(float(lf["remaining_time"]), 3),
+                round(float(lf["duration"]), 3),
             ]
-            if lasers_raw
-            else None
-        )
+            for lf in lasers_raw
+        ]
+        for t in snap.get("tanks", []):
+            if not t.get("alive"):
+                continue
+            aw = t.get("active_weapon")
+            if (
+                isinstance(aw, dict)
+                and float(aw.get("charge_timer", 0.0)) > 0.0
+                and isinstance(aw.get("aim_points"), list)
+                and len(aw["aim_points"]) >= 2
+            ):
+                laser_entries.append(
+                    [
+                        t["id"],
+                        _round_points(aw["aim_points"]),
+                        round(float(aw["charge_timer"]), 3),
+                        round(float(aw.get("charge_duration", 0.3)), 3),
+                        "aim",
+                    ]
+                )
+        lasers_out: list[Any] | None = laser_entries if laser_entries else None
 
         vis_events = [
             ev

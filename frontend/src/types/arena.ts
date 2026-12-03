@@ -51,6 +51,9 @@ export interface ActiveWeaponDto {
   remaining_time: number;
   charges?: number | null;
   burst_remaining?: number;
+  charge_timer?: number;
+  charge_duration?: number;
+  aim_points?: LaserPoint[];
 }
 
 export interface BuffDto {
@@ -115,6 +118,7 @@ export interface LaserBeamDto {
   remaining_time?: number;
   duration?: number;
   flash_duration?: number;
+  kind?: 'beam' | 'aim';
 }
 
 export interface ArenaEvent {
@@ -169,8 +173,43 @@ export interface MatchConfigPayload {
   maze: {
     map_size: MapSize;
   };
+  mode: {
+    mode_id: GameModeId;
+    ffa_num_rounds: number;
+    ffa_round_duration_sec: number;
+    dm_duration_sec: number;
+  };
+  participants: ParticipantConfig[];
+}
+
+export interface ServerGameConfig {
+  physics: {
+    dt: number;
+    cell_size: number;
+    forward_speed: number;
+    backward_speed: number;
+    turn_speed: number;
+    bullet_speed: number;
+    max_ammo: number;
+    fire_cooldown: number;
+    ammo_refill_interval: number;
+    bullet_lifetime: number;
+    bullet_max_bounces: number;
+    self_damage_enabled: boolean;
+    tank_max_hp: number;
+  };
+  maze: {
+    map_size: MapSize;
+    cols: number;
+    rows: number;
+    loop_ratio: number;
+  };
   powerups: {
     enabled: boolean;
+    first_spawn_delay: number;
+    spawn_interval: number;
+    max_on_map: number;
+    min_spawn_tank_distance_cells: number;
     rapid_fire: {
       enabled: boolean;
       duration: number;
@@ -188,15 +227,25 @@ export interface MatchConfigPayload {
       charges: number;
       max_length_cells: number;
       max_bounces: number;
+      flash_duration: number;
+      charge_duration: number;
     };
   };
   mode: {
     mode_id: GameModeId;
+    dm_duration_sec: number;
+    dm_respawn_delay: number;
+    dm_respawn_invuln: number;
     ffa_num_rounds: number;
     ffa_round_duration_sec: number;
-    dm_duration_sec: number;
+    ffa_flood_window_sec: number;
+    ffa_flood_warning_sec: number;
+    ffa_flood_wave_safe_ratios: number[];
+    ffa_poison_tick_interval: number;
+    ffa_poison_damage: number;
+    ffa_sudden_death_blink_sec: number;
+    ffa_sudden_death_max_sec: number;
   };
-  participants: ParticipantConfig[];
 }
 
 export interface CreateMatchResponse {
@@ -344,7 +393,13 @@ export type CompactTankTuple = [
 
 export type CompactBulletTuple = [number, number, number]; // [x, y, owner_idx]
 export type CompactPowerUpTuple = [string, string, number, number]; // [id, type, x, y]
-export type CompactLaserTuple = [string, Array<[number, number]>, number, number]; // [shooter_id, points, remaining, duration]
+export type CompactLaserTuple = [
+  string,
+  Array<[number, number]>,
+  number,
+  number,
+  ('beam' | 'aim')?,
+]; // [shooter_id, points, remaining, duration, kind?]
 
 export type CompactFrameTuple = [
   number, // 0: tick

@@ -1,0 +1,107 @@
+# ==============================================================================
+# Tank Arena 游戏配置文件 (game_config.toml)
+# ------------------------------------------------------------------------------
+# 将所有不常修改的物理、弹药、道具、缩圈与模式参数统一集中于此文件。
+# 修改后保存即可在下一局对局自动生效（无需重启服务）。
+# 可通过环境变量 TANK_ARENA_CONFIG 指定自定义配置文件路径。
+# ==============================================================================
+
+[physics]
+# --- 坦克移动与转动速度 ---
+forward_speed = 150.0       # 坦克前进速度 (px/s)
+backward_speed = 100.0      # 坦克后退速度 (px/s)
+turn_speed = 3.4            # 坦克转动角速度 (rad/s)
+
+# --- 子弹与弹药参数 ---
+bullet_speed = 260.0        # 子弹飞行速度 (px/s)
+bullet_lifetime = 6.0       # 子弹生命长度 / 最大存活时间 (s)
+bullet_max_bounces = 6      # 子弹最大墙面反弹次数
+max_ammo = 5                # 坦克最大子弹数 / 弹匣容量
+fire_cooldown = 0.2         # 发射间隔 / 射击冷却时间 (s)
+ammo_refill_interval = 1.2  # 子弹自动填充时间 (s/发)
+
+# --- 其他物理与碰撞判定 ---
+dt = 0.016666666666666666   # 固定仿真步长 (s, 默认 1/60s = 60Hz)
+cell_size = 100.0           # 迷宫单格边长 (px)
+tank_radius = 14.0          # 坦克碰撞半径 (px)
+bullet_radius = 4.0         # 子弹碰撞半径 (px)
+barrel_length = 20.0        # 炮管长度 (px)
+pickup_radius = 24.0        # 道具拾取判定半径 (px)
+self_damage_enabled = true  # 默认是否开启反弹自伤 (可在开局界面调整)
+self_damage_grace = 0.15    # 子弹刚出膛免自伤保护时间 (s)
+tank_max_hp = 1             # 默认坦克最大血量 (可在开局界面调整, 1~10)
+hit_flash_duration = 0.12   # 受击闪烁持续时间 (s)
+wall_slide_iterations = 3   # 贴墙滑动松弛迭代次数
+ccd_max_substeps = 8        # 连续碰撞检测最大子步数
+
+[maze]
+map_size = "small"          # 默认地图尺寸: "small"(7x5) / "medium"(10x7) / "large"(13x9)
+loop_ratio = 0.28           # 迷宫随机拆墙环路比例 (0.0~1.0)
+# 如需覆盖预设行列数，可取消下面两行注释（保持注释则随 map_size 自动同步）:
+# cols = 7
+# rows = 5
+
+[powerups]
+# --- 道具系统开关与刷新参数 ---
+enabled = true                        # 是否启用随机道具系统 (总开关)
+first_spawn_delay = 5.0               # 每局开局后首次刷新道具的延迟 (s)
+spawn_interval = 10.0                 # 道具刷新间隔 (s)
+max_on_map = 3                        # 场上同时存在的最大道具数量
+min_spawn_tank_distance_cells = 1.5   # 道具刷新点距任意坦克的最小距离 (格)
+
+[powerups.rapid_fire]
+# 速射炮（武器槽）
+enabled = true              # 是否启用速射炮道具
+duration = 7.0              # 武器持续保留时间 (s)
+burst_count = 5             # 单发弹药连射子弹数
+burst_interval = 0.06       # 连射每发间隔 (s)
+
+[powerups.shield]
+# 保护罩（增益槽，可与武器共存，不免疫毒圈）
+enabled = true              # 是否启用保护罩道具
+duration = 7.0              # 护盾持续时间 (s)
+max_hits = 3                # 护盾可抵挡伤害次数
+
+[powerups.laser]
+# 激光（武器槽）
+enabled = true              # 是否启用激光道具
+duration = 7.0              # 武器持续保留时间 (s)
+charges = 1                 # 可发射次数
+max_length_cells = 12.0     # 激光最大射程 (格)
+max_bounces = 5             # 激光最大折反射次数
+flash_duration = 0.25       # 激光视觉闪烁持续时间 (s)
+charge_duration = 0.3       # 激光发射前蓄力时间 (s, 蓄力期间坦克停驻并显示引导线，0 表示瞬发)
+
+[mode]
+mode_id = "free_for_all"    # 默认模式: "free_for_all" | "deathmatch"
+
+# --- 大乱斗 (Free-For-All) 缩圈与绝杀加时系数 ---
+ffa_flood_window_sec = 25.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
+ffa_flood_warning_sec = 2.5       # 每层缩圈黄框预警持续时间 (s)
+ffa_flood_wave_safe_ratios = [0.70, 0.50, 0.30]  # 逐波缩圈保留的安全区面积比例（为空则使用默认值 [0.70, 0.50, 0.30]）
+ffa_poison_tick_interval = 0.5    # 毒圈持续伤害触发间隔 (s)
+ffa_poison_damage = 1             # 每次毒圈造成的伤害值
+ffa_sudden_death_blink_sec = 2.0  # 绝杀加时内墙溶解前闪烁警告时长 (s)
+ffa_sudden_death_max_sec = 30.0  # 绝杀加时最大时长上限 (s, 0 表示不限制)
+
+# --- 大乱斗常规与计分参数 ---
+ffa_num_rounds = 10               # 默认小局数
+ffa_round_duration_sec = 90.0     # 默认单局时长 (s)
+ffa_win_weight = 5.0              # 胜场得分权重
+ffa_kill_weight = 2.0             # 击杀得分权重
+ffa_suicide_weight = 1.0          # 自杀扣分权重
+
+# --- 个人竞技 (Deathmatch) 参数 ---
+dm_duration_sec = 180.0           # 默认单场总时长 (s)
+dm_respawn_delay = 2.0            # 阵亡后复活延迟 (s)
+dm_respawn_invuln = 1.5           # 复活后无敌保护时间 (s)
+
+[mode.ffa_placement_points]
+# 小局名次加分（第 2 名 +2, 第 3 名 +1）
+"2" = 2.0
+"3" = 1.0
+
+[replay]
+replay_keyframe_interval = 0.5    # 回放摘要关键帧采样间隔 (s)
+pre_death_window_sec = 2.0        # 阵亡前诊断切片窗口长度 (s)
+pre_death_keyframe_interval = 0.25 # 阵亡前切片采样间隔 (s)
