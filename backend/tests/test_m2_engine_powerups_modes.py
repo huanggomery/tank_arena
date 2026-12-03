@@ -280,13 +280,13 @@ def test_ffa_bfs_flood_connectivity_and_forced_sudden_death() -> None:
         powerups=PowerUpConfig(enabled=False),
     )
     eng = SimulationEngine(cfg, seed=99)
-    # Keep both tanks safely at center so they survive into Sudden Death
-    cx, cy = eng.maze.cell_center(*eng.maze.safe_center)
-    eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
-    eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
 
     saw_hazard = False
     for step_i in range(30 * 60 + 10):
+        # Keep both tanks at current safe_center so they survive into Sudden Death
+        cx, cy = eng.maze.cell_center(*eng.world.safe_center)
+        eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
+        eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
         res = eng.step({"p1": Action(), "p2": Action()})
         if res.state_snapshot["hazard_cells"]:
             saw_hazard = True
@@ -298,9 +298,9 @@ def test_ffa_bfs_flood_connectivity_and_forced_sudden_death() -> None:
                 for c in range(eng.maze.cols)
                 if (c, r) not in hazards
             ]
-            assert eng.maze.safe_center in safe_cells
-            visited = {eng.maze.safe_center}
-            q = deque([eng.maze.safe_center])
+            assert eng.world.safe_center in safe_cells
+            visited = {eng.world.safe_center}
+            q = deque([eng.world.safe_center])
             safe_set = set(safe_cells)
             while q:
                 cur = q.popleft()
@@ -342,7 +342,7 @@ def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
     norm = ModeConfig(ffa_flood_wave_safe_ratios=[0.30, 0.70, 0.50])
     assert norm.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
 
-    # On a large maze (13x9 = 117 cells), wave 1 with [0.70, 0.50, 0.30] should shrink ~30% at once
+    # On a large maze (13x9 = 117 cells), [0.70, 0.50, 0.30] produces 3 exact waves
     cfg = _two_player_config(
         maze=MazeConfig(map_size="large"),
         mode=ModeConfig(
@@ -355,43 +355,45 @@ def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
         ),
         powerups=PowerUpConfig(enabled=False),
     )
-    eng = SimulationEngine(cfg, seed=42)
-    cx, cy = eng.maze.cell_center(*eng.maze.safe_center)
-    eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
-    eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
 
-    wave_hazard_counts: list[int] = []
-    prev_count = 0
-    for _ in range(30 * 60):
-        res = eng.step({"p1": Action(), "p2": Action()})
-        cur_count = len(res.state_snapshot["hazard_cells"])
-        if cur_count != prev_count:
-            assert cur_count > prev_count
-            wave_hazard_counts.append(cur_count)
-            prev_count = cur_count
-        if eng.world.sudden_death:
-            break
+    def _run_flood_trace(seed: int) -> tuple[list[int], list[set[tuple[int, int]]], list[tuple[int, int]]]:
+        eng = SimulationEngine(cfg, seed=seed)
+        wave_counts: list[int] = []
+        wave_hazards: list[set[tuple[int, int]]] = []
+        centers: list[tuple[int, int]] = []
+        prev_hazards: set[tuple[int, int]] = set()
+        for _ in range(30 * 60):
+            cx, cy = eng.maze.cell_center(*eng.world.safe_center)
+            eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
+            eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
+            res = eng.step({"p1": Action(), "p2": Action()})
+            cur_hazards = {tuple(c) for c in res.state_snapshot["hazard_cells"]}
+            if cur_hazards != prev_hazards:
+                assert prev_hazards.issubset(cur_hazards)
+                wave_counts.append(len(cur_hazards))
+                wave_hazards.append(cur_hazards)
+                centers.append(eng.world.safe_center)
+                prev_hazards = cur_hazards
+            if eng.world.sudden_death:
+                break
+        return wave_counts, wave_hazards, centers
 
-    total_cells = eng.maze.cols * eng.maze.rows
-    assert len(wave_hazard_counts) == len(eng.mode._wave_thresholds) >= 2  # type: ignore[attr-defined]
-    assert len(wave_hazard_counts) < (eng.maze.max_bfs_dist - eng.mode._safe_core_dist)  # type: ignore[attr-defined]
-    # First wave alone should shrink substantially (~30% of map, far more than a few tip cells)
-    assert wave_hazard_counts[0] >= int(total_cells * 0.20)
-    assert wave_hazard_counts[-1] <= total_cells - int(total_cells * 0.30)
+    total_cells = 13 * 9
+    wave_counts, wave_hazards, centers_42 = _run_flood_trace(42)
+    assert wave_counts == [
+        total_cells - round(total_cells * 0.70),
+        total_cells - round(total_cells * 0.50),
+        total_cells - round(total_cells * 0.30),
+    ]
 
-    # Distinct targets produce one wave per distinct threshold, with final ratio controlling core size
-    cfg_3 = _two_player_config(
-        maze=MazeConfig(map_size="large"),
-        mode=ModeConfig(
-            mode_id="free_for_all",
-            ffa_num_rounds=1,
-            ffa_round_duration_sec=30.0,
-            ffa_flood_window_sec=25.0,
-            ffa_flood_warning_sec=2.5,
-            ffa_flood_wave_safe_ratios=[0.80, 0.60, 0.20],
-        ),
-        powerups=PowerUpConfig(enabled=False),
-    )
-    eng_3 = SimulationEngine(cfg_3, seed=42)
-    assert len(eng_3.mode._wave_thresholds) == 3  # type: ignore[attr-defined]
-    assert eng_3.mode._safe_core_dist < eng.mode._safe_core_dist  # type: ignore[attr-defined]
+    # Deterministic for the same seed
+    wave_counts_dup, wave_hazards_dup, centers_dup = _run_flood_trace(42)
+    assert wave_counts_dup == wave_counts
+    assert wave_hazards_dup == wave_hazards
+    assert centers_dup == centers_42
+
+    # Different seeds produce different random safe regions / centers
+    _, wave_hazards_7, centers_7 = _run_flood_trace(7)
+    _, wave_hazards_99, centers_99 = _run_flood_trace(99)
+    assert len({tuple(centers_42), tuple(centers_7), tuple(centers_99)}) >= 2
+    assert len({frozenset(wave_hazards[-1]), frozenset(wave_hazards_7[-1]), frozenset(wave_hazards_99[-1])}) >= 2

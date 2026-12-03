@@ -78,7 +78,7 @@ mode_id = "free_for_all"    # 默认模式: "free_for_all" | "deathmatch"
 # --- 大乱斗 (Free-For-All) 缩圈与绝杀加时系数 ---
 ffa_flood_window_sec = 25.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
 ffa_flood_warning_sec = 2.5       # 每层缩圈黄框预警持续时间 (s)
-ffa_flood_wave_safe_ratios = [0.70, 0.50, 0.30]  # 逐波缩圈保留的安全区面积比例（为空则使用默认值 [0.70, 0.50, 0.30]）
+ffa_flood_wave_safe_ratios = [0.70, 0.40, 0.20]  # 逐波缩圈保留的安全区面积比例（为空则使用默认值 [0.70, 0.50, 0.30]）
 ffa_poison_tick_interval = 0.5    # 毒圈持续伤害触发间隔 (s)
 ffa_poison_damage = 1             # 每次毒圈造成的伤害值
 ffa_sudden_death_blink_sec = 2.0  # 绝杀加时内墙溶解前闪烁警告时长 (s)
