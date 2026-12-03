@@ -328,35 +328,66 @@ export function ArenaCanvas({
         });
       }
       for (const guide of guideByShooter.values()) {
+        if (guide.points.length < 2) continue;
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
+
+        // 1.5px amber dashed tactical sight (no glow, no bounce decorations)
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = `rgba(217, 119, 6, ${(0.72 + 0.23 * guide.progress).toFixed(2)})`;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         guide.points.forEach(([wx, wy], i) => {
           const [cx, cy] = worldToCanvas(wx, wy, layout);
           if (i === 0) ctx.moveTo(cx, cy);
           else ctx.lineTo(cx, cy);
         });
-        ctx.strokeStyle = `rgba(219, 39, 119, ${(0.14 + 0.16 * guide.progress).toFixed(2)})`;
-        ctx.lineWidth = 5;
         ctx.stroke();
-
-        ctx.setLineDash([7, 5]);
-        ctx.strokeStyle = `rgba(219, 39, 119, ${(0.6 + 0.35 * guide.progress).toFixed(2)})`;
-        ctx.lineWidth = 1.6 + 0.8 * guide.progress;
-        ctx.stroke();
-
         ctx.setLineDash([]);
-        ctx.fillStyle = `rgba(219, 39, 119, ${(0.65 + 0.35 * guide.progress).toFixed(2)})`;
-        for (let i = 1; i < guide.points.length; i++) {
-          const [cx, cy] = worldToCanvas(guide.points[i][0], guide.points[i][1], layout);
+
+        // End crosshair reticle
+        const [ex, ey] = worldToCanvas(
+          guide.points[guide.points.length - 1][0],
+          guide.points[guide.points.length - 1][1],
+          layout,
+        );
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 5.5, 0, Math.PI * 2);
+        ctx.moveTo(ex - 9, ey);
+        ctx.lineTo(ex - 3, ey);
+        ctx.moveTo(ex + 3, ey);
+        ctx.lineTo(ex + 9, ey);
+        ctx.moveTo(ex, ey - 9);
+        ctx.lineTo(ex, ey - 3);
+        ctx.moveTo(ex, ey + 3);
+        ctx.lineTo(ex, ey + 9);
+        ctx.stroke();
+
+        // Muzzle charge seed dot
+        const [sx0, sy0] = worldToCanvas(guide.points[0][0], guide.points[0][1], layout);
+        const [sx1, sy1] = worldToCanvas(guide.points[1][0], guide.points[1][1], layout);
+        const sLen = Math.hypot(sx1 - sx0, sy1 - sy0);
+        if (sLen > 1e-3) {
+          const ux = (sx1 - sx0) / sLen;
+          const uy = (sy1 - sy0) / sLen;
+          const mx = sx0 + ux * cell * 0.2;
+          const my = sy0 + uy * cell * 0.2;
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.35)';
           ctx.beginPath();
-          ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
+          ctx.arc(mx, my, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(mx, my, 2.8, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
       }
       for (const beam of allBeams) {
+        if (beam.points.length < 2) continue;
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -366,12 +397,38 @@ export function ArenaCanvas({
           if (i === 0) ctx.moveTo(cx, cy);
           else ctx.lineTo(cx, cy);
         });
+        // 3-layer high-energy beam: wide magenta halo + solid body + white core
         ctx.strokeStyle = `rgba(219, 39, 119, ${(beam.alpha * 0.28).toFixed(2)})`;
-        ctx.lineWidth = 8;
+        ctx.lineWidth = 18;
         ctx.stroke();
-        ctx.strokeStyle = `rgba(219, 39, 119, ${beam.alpha.toFixed(2)})`;
-        ctx.lineWidth = 2.6;
+
+        ctx.strokeStyle = `rgba(219, 39, 119, ${(beam.alpha * 0.94).toFixed(2)})`;
+        ctx.lineWidth = 7;
         ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(beam.alpha * 0.98).toFixed(2)})`;
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+
+        // Muzzle blast ring & core flash
+        const [bx0, by0] = worldToCanvas(beam.points[0][0], beam.points[0][1], layout);
+        const [bx1, by1] = worldToCanvas(beam.points[1][0], beam.points[1][1], layout);
+        const bLen = Math.hypot(bx1 - bx0, by1 - by0);
+        if (bLen > 1e-3) {
+          const ux = (bx1 - bx0) / bLen;
+          const uy = (by1 - by0) / bLen;
+          const mx = bx0 + ux * cell * 0.2;
+          const my = by0 + uy * cell * 0.2;
+          ctx.strokeStyle = `rgba(219, 39, 119, ${(beam.alpha * 0.7).toFixed(2)})`;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(mx, my, 12, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(255, 255, 255, ${beam.alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       }
 
@@ -429,19 +486,19 @@ export function ArenaCanvas({
             ctx.restore();
           }
 
-          // Laser charging progress arc or idle short aim sight
+          // Laser charging progress arc (amber) or idle short aim sight
           const chargingGuide = guideByShooter.get(t.id);
           if (chargingGuide) {
             ctx.save();
-            ctx.strokeStyle = 'rgba(219, 39, 119, 0.25)';
-            ctx.lineWidth = 2.4;
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.25)';
+            ctx.lineWidth = 2.6;
             ctx.beginPath();
             ctx.arc(px, py, cell * 0.24, 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.strokeStyle = '#db2777';
+            ctx.strokeStyle = '#f59e0b';
             ctx.lineCap = 'round';
-            ctx.lineWidth = 2.6;
+            ctx.lineWidth = 3;
             ctx.beginPath();
             ctx.arc(
               px,
