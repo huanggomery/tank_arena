@@ -50,11 +50,11 @@ def discover_bots(repo_root: Path | None = None) -> list[dict[str, str]]:
                     }
                 )
 
-    for bot_id in BUILTIN_BOTS:
+    for bot_id, bot_cls in BUILTIN_BOTS.items():
         results.append(
             {
                 "id": bot_id,
-                "name": bot_id,
+                "name": getattr(bot_cls, "name", bot_id),
                 "source": "builtin",
             }
         )
@@ -118,9 +118,12 @@ def load_bot_from_file(bot_file: Path, module_tag: str | None = None) -> BaseBot
 
 
 BOT_ALIASES: dict[str, str] = {
-    "random": "baseline_random",
-    "greedy": "baseline_greedy",
-    "bounce": "baseline_bounce",
+    "novice": "baseline_novice",
+    "expert": "baseline_expert",
+    "master": "baseline_master",
+    "新手": "baseline_novice",
+    "专家": "baseline_expert",
+    "大师": "baseline_master",
 }
 
 

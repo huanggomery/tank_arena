@@ -67,9 +67,9 @@ def test_headless_match_writes_replay_json() -> None:
     cfg = MatchConfig(
         mode=ModeConfig(mode_id="free_for_all", ffa_num_rounds=2, ffa_round_duration_sec=10.0),
         participants=[
-            ParticipantConfig(id="r1", name="baseline_random", role="bot", bot_id="baseline_random"),
-            ParticipantConfig(id="g1", name="baseline_greedy", role="bot", bot_id="baseline_greedy"),
-            ParticipantConfig(id="b1", name="baseline_bounce", role="bot", bot_id="baseline_bounce"),
+            ParticipantConfig(id="n1", name="新手", role="bot", bot_id="baseline_novice"),
+            ParticipantConfig(id="e1", name="专家", role="bot", bot_id="baseline_expert"),
+            ParticipantConfig(id="m1", name="大师", role="bot", bot_id="baseline_master"),
         ],
     )
     res = run_headless_match(cfg, seed=7, repo_root=repo_root, save_replay=True)
@@ -428,7 +428,7 @@ def test_fastapi_rest_and_websocket_integration() -> None:
         "participants": [
             {"id": "p1", "name": "P1", "role": "human_p1", "color": "#dc2626", "bot_id": None},
             {"id": "p2", "name": "P2", "role": "human_p2", "color": "#d97706", "bot_id": None},
-            {"id": "b1", "name": "greedy", "role": "bot", "color": "#16a34a", "bot_id": "greedy"},
+            {"id": "b1", "name": "专家", "role": "bot", "color": "#16a34a", "bot_id": "expert"},
         ],
     }
     r_create = client.post("/api/matches", json=payload)
@@ -463,8 +463,8 @@ def test_deathmatch_all_dead_with_powerups_and_full_frames() -> None:
         mode=ModeConfig(mode_id="deathmatch", dm_duration_sec=10.0, dm_respawn_delay=1.0),
         powerups=PowerUpConfig(enabled=True, first_spawn_delay=0.1, spawn_interval=0.5),
         participants=[
-            ParticipantConfig(id="g1", name="g1", role="bot", bot_id="baseline_greedy"),
-            ParticipantConfig(id="b1", name="b1", role="bot", bot_id="baseline_bounce"),
+            ParticipantConfig(id="e1", name="e1", role="bot", bot_id="baseline_expert"),
+            ParticipantConfig(id="m1", name="m1", role="bot", bot_id="baseline_master"),
         ],
     )
     res = run_headless_match(cfg, seed=3, save_replay=False)
@@ -592,8 +592,8 @@ ffa_sudden_death_blink_sec = 1.5
                 "maze": {"map_size": "medium"},
                 "mode": {"mode_id": "free_for_all", "ffa_num_rounds": 2, "ffa_round_duration_sec": 45},
                 "participants": [
-                    {"id": "g1", "name": "greedy", "role": "bot", "color": "#16a34a", "bot_id": "greedy"},
-                    {"id": "b1", "name": "bounce", "role": "bot", "color": "#2563eb", "bot_id": "bounce"},
+                    {"id": "e1", "name": "专家", "role": "bot", "color": "#16a34a", "bot_id": "expert"},
+                    {"id": "m1", "name": "大师", "role": "bot", "color": "#2563eb", "bot_id": "master"},
                 ],
             },
             "seed": 11,
@@ -627,3 +627,46 @@ ffa_sudden_death_blink_sec = 1.5
         ]
     )
     assert rc == 0
+
+
+def test_three_tier_builtin_baselines_discovery_aliases_and_runtime() -> None:
+    from tank_arena.bots import BUILTIN_BOTS, ExpertBot, MasterBot, NoviceBot
+    from tank_arena.controllers import discover_bots, load_bot_instance
+
+    assert list(BUILTIN_BOTS.keys()) == [
+        "baseline_novice",
+        "baseline_expert",
+        "baseline_master",
+    ]
+
+    discovered = {b["id"]: b for b in discover_bots() if b["source"] == "builtin"}
+    assert discovered["baseline_novice"]["name"] == "新手"
+    assert discovered["baseline_expert"]["name"] == "专家"
+    assert discovered["baseline_master"]["name"] == "大师"
+
+    assert isinstance(load_bot_instance("novice", mode_id="free_for_all"), NoviceBot)
+    assert isinstance(load_bot_instance("expert", mode_id="free_for_all"), ExpertBot)
+    assert isinstance(load_bot_instance("master", mode_id="deathmatch"), MasterBot)
+    assert isinstance(load_bot_instance("新手", mode_id="free_for_all"), NoviceBot)
+    assert isinstance(load_bot_instance("专家", mode_id="free_for_all"), ExpertBot)
+    assert isinstance(load_bot_instance("大师", mode_id="deathmatch"), MasterBot)
+
+    for mode_id in ("free_for_all", "deathmatch"):
+        cfg = MatchConfig(
+            mode=ModeConfig(
+                mode_id=mode_id,
+                ffa_num_rounds=2,
+                ffa_round_duration_sec=12.0,
+                dm_duration_sec=12.0,
+            ),
+            participants=[
+                ParticipantConfig(id="n1", name="新手", role="bot", bot_id="baseline_novice"),
+                ParticipantConfig(id="e1", name="专家", role="bot", bot_id="baseline_expert"),
+                ParticipantConfig(id="m1", name="大师", role="bot", bot_id="baseline_master"),
+            ],
+        )
+        res = run_headless_match(cfg, seed=17, save_replay=False)
+        for pid, stats in res["bot_errors"].items():
+            assert stats["timeout_count"] == 0, f"{pid} timed out in {mode_id}"
+            assert stats["error_count"] == 0, f"{pid} errored in {mode_id}: {stats}"
+

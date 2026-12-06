@@ -29,7 +29,7 @@ def run_headless_match(
     try:
         for p in engine.config.participants:
             if p.role == "bot":
-                bot_id = p.bot_id or "baseline_random"
+                bot_id = p.bot_id or "baseline_novice"
                 bot_inst = load_bot_instance(bot_id, mode_id=mode_id, repo_root=root)
                 guards[p.id] = BotGuard(bot_id=p.id, bot=bot_inst, timeout_ms=timeout_ms)
 

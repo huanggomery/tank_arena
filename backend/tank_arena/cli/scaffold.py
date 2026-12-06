@@ -797,7 +797,7 @@ def main() -> int:
         "--opponents",
         type=str,
         default=None,
-        help="可选：以逗号分隔的对手 ID（如 baseline_greedy,baseline_bounce）；不传则全员镜像自测。",
+        help="可选：以逗号分隔的对手 ID（如 baseline_novice,baseline_expert,baseline_master）；不传则全员镜像自测。",
     )
     parser.add_argument(
         "--rounds",

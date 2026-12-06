@@ -50,7 +50,7 @@
 
 ## AI Bot 参赛开发
 
-项目内置 `baseline_random`、`baseline_greedy`、`baseline_bounce` 三个基线 Bot，并通过 `arena-cli` 为参赛者生成独立工作区：
+项目内置低/中/高三档基线 Bot：`baseline_novice`（新手）、`baseline_expert`（专家）、`baseline_master`（大师），并通过 `arena-cli` 为参赛者生成独立工作区：
 
 ```bash
 # 在 contestants/<name>/ 下生成双模式策略骨架与配置托管文件：
@@ -73,7 +73,7 @@ uv run python review_matches.py --latest --round 1 --timeline
 也可以通过 CLI 直接运行无头对局：
 
 ```bash
-uv run arena-cli run --mode free_for_all --rounds 3 --bots baseline_greedy,baseline_bounce
+uv run arena-cli run --mode free_for_all --rounds 3 --bots baseline_novice,baseline_expert,baseline_master
 ```
 
 ---

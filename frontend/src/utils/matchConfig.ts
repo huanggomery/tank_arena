@@ -29,9 +29,9 @@ export interface MatchFormDraft {
 }
 
 export const FALLBACK_BOTS: BotDescriptor[] = [
-  { id: 'greedy', name: 'greedy', source: 'builtin' },
-  { id: 'bounce', name: 'bounce', source: 'builtin' },
-  { id: 'random', name: 'random', source: 'builtin' },
+  { id: 'baseline_novice', name: '新手', source: 'builtin' },
+  { id: 'baseline_expert', name: '专家', source: 'builtin' },
+  { id: 'baseline_master', name: '大师', source: 'builtin' },
 ];
 
 export function stripBotDisplayName(rawName: string): string {
@@ -115,7 +115,7 @@ export function updateSeatSelectionUnique(
   seats: SeatDraft[],
   seatIndex: number,
   nextSelection: string,
-  fallbackBotId = 'random',
+  fallbackBotId = 'baseline_novice',
 ): SeatDraft[] {
   const updated = seats.map((s) => ({ ...s }));
   const target = updated[seatIndex];
@@ -181,7 +181,7 @@ export function buildMatchConfigPayload(
   bots: BotDescriptor[] = FALLBACK_BOTS,
 ): MatchConfigPayload {
   const botMap = new Map(bots.map((b) => [b.id, b]));
-  const fallbackBotId = bots[0]?.id ?? 'random';
+  const fallbackBotId = bots[0]?.id ?? 'baseline_novice';
   const activeSeats = draft.seats.slice(0, MAX_PLAYERS);
   while (activeSeats.length < MIN_PLAYERS) {
     const idx = activeSeats.length;

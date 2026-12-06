@@ -123,7 +123,7 @@ export function SetupModal({
 
   const contestants = bots.filter((b) => b.source === 'contestant');
   const builtins = bots.filter((b) => b.source !== 'contestant');
-  const fallbackBotId = bots[0]?.id ?? 'baseline_random';
+  const fallbackBotId = bots[0]?.id ?? 'baseline_novice';
 
   const patch = (partial: Partial<MatchFormDraft>) => {
     onChangeDraft({ ...draft, ...partial });

@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--duration", type=float, default=None)
     p_run.add_argument("--hp", type=int, default=None)
     p_run.add_argument("--seed", type=int, default=42)
-    p_run.add_argument("--bots", default="baseline_random,baseline_greedy,baseline_bounce")
+    p_run.add_argument("--bots", default="baseline_novice,baseline_expert,baseline_master")
     p_run.add_argument("--no-save", action="store_true")
     p_run.add_argument("--repo-root", default=None)
     p_run.add_argument("--config", default=None, help="Override game_config.toml path")

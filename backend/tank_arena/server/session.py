@@ -50,7 +50,7 @@ class MatchSession:
         mode_id = self.engine.config.mode.mode_id
         for p in self.engine.config.participants:
             if p.role == "bot":
-                bot_id = p.bot_id or "baseline_random"
+                bot_id = p.bot_id or "baseline_novice"
                 bot_inst = load_bot_instance(bot_id, mode_id=mode_id, repo_root=self.repo_root)
                 self.guards[p.id] = BotGuard(bot_id=p.id, bot=bot_inst, timeout_ms=15.0)
 
