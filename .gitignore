@@ -29,6 +29,7 @@ frontend/dist-ssr/
 # Runtime artifacts & local config
 replays/*
 !replays/.gitkeep
+contestants/*/self_test_logs/
 logs/
 *.log
 .env

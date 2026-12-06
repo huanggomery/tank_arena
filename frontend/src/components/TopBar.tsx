@@ -99,15 +99,18 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        {suddenDeath ? (
+        {suddenDeath && (
           <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-red-600 text-white">
             SUDDEN DEATH
           </span>
-        ) : (
-          <span className="font-mono text-sm font-bold tabular-nums text-zinc-900">
-            {formatClock(timeLeft)}
-          </span>
         )}
+        <span
+          className={`font-mono text-sm font-bold tabular-nums ${
+            suddenDeath ? 'text-red-600' : 'text-zinc-900'
+          }`}
+        >
+          {formatClock(timeLeft)}
+        </span>
 
         <button
           type="button"

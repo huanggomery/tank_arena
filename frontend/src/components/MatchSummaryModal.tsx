@@ -5,6 +5,7 @@ import type {
   TankDto,
 } from '../types/arena';
 import { sortStandings } from '../utils/protocol';
+import { getReadableAccentColor } from '../utils/color';
 import { MiniTankIcon } from './MiniTankIcon';
 
 interface MatchSummaryModalProps {
@@ -81,7 +82,7 @@ export function MatchSummaryModal({
             <div className="flex items-center gap-3.5">
               <div
                 className="p-2.5 rounded-xl bg-white border-2"
-                style={{ borderColor: champ.color }}
+                style={{ borderColor: getReadableAccentColor(champ.color) }}
               >
                 <MiniTankIcon color={champ.color} size={40} />
               </div>
@@ -96,7 +97,7 @@ export function MatchSummaryModal({
                 </div>
                 <div
                   className="text-xl font-black mt-1"
-                  style={{ color: champ.color }}
+                  style={{ color: getReadableAccentColor(champ.color) }}
                 >
                   {champ.name}
                 </div>

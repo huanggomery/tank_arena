@@ -118,36 +118,129 @@ def test_cli_init_contestant_test_local_and_review_matches_cleanup() -> None:
     if contestant_dir.exists():
         shutil.rmtree(contestant_dir)
 
-    created_replays: list[Path] = []
     replays_dir = repo_root / "replays"
     before_replays = set(replays_dir.glob("*.replay.json")) if replays_dir.is_dir() else set()
 
     try:
         rc = cli_main(["init-contestant", temp_name, "--repo-root", str(repo_root)])
         assert rc == 0
-        assert (contestant_dir / "bot.py").is_file()
-        assert (contestant_dir / "SDK_SPEC.md").is_file()
-        assert (contestant_dir / "test_local.py").is_file()
-        assert (contestant_dir / "review_matches.py").is_file()
 
-        # Verify discovery shows concise '<name>' and hot-reload works
+        # Strict dual-mode layout; legacy bot.py must NOT exist
+        assert not (contestant_dir / "bot.py").exists()
+        for expected_file in (
+            "bot_free_for_all.py",
+            "bot_deathmatch.py",
+            "shared.py",
+            "SDK_SPEC.md",
+            "game_params.py",
+            "arena_physics.py",
+            "test_local.py",
+            "review_matches.py",
+        ):
+            assert (contestant_dir / expected_file).is_file(), f"Missing {expected_file}"
+
+        # Verify SDK_SPEC.md structure, configurable ranges, and workspace isolation (no upper-dir leaks)
+        spec_text = (contestant_dir / "SDK_SPEC.md").read_text(encoding="utf-8")
+        intro_idx = spec_text.index("## 一、游戏介绍")
+        task_idx = spec_text.index("## 二、参赛任务说明")
+        dev_idx = spec_text.index("## 三、开发指南")
+        params_idx = spec_text.index("## 四、游戏参数：当前默认值与赛前可调节范围")
+        tools_idx = spec_text.index("## 五、本地自测与复盘工具")
+        assert intro_idx < task_idx < dev_idx < params_idx < tools_idx
+        assert "--help" in spec_text
+
+        for isolated_file in ("SDK_SPEC.md", "game_params.py", "arena_physics.py"):
+            content = (contestant_dir / isolated_file).read_text(encoding="utf-8")
+            for forbidden in ("game_config.toml", "backend/", "replays/", "contestants/", "tank_arena/", "arena-cli", "../"):
+                assert forbidden not in content, f"{isolated_file} should not reference upper-dir token {forbidden!r}"
+
+        # Verify --help works on contestant scripts
+        for script_name in ("test_local.py", "review_matches.py"):
+            p_help = subprocess.run(
+                [sys.executable, str(contestant_dir / script_name), "--help"],
+                cwd=str(contestant_dir),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert p_help.returncode == 0, p_help.stderr
+            assert "usage:" in p_help.stdout.lower()
+
+        # Verify discovery shows concise '<name>' and mode-specific loading works
         bots = discover_bots(repo_root=repo_root)
         found = [b for b in bots if b["id"] == temp_name]
         assert len(found) == 1
         assert found[0]["name"] == temp_name
         assert found[0]["source"] == "contestant"
-        inst = load_bot_instance(temp_name, repo_root=repo_root)
-        assert inst.name == temp_name
 
-        # Run test_local.py
+        ffa_inst = load_bot_instance(temp_name, mode_id="free_for_all", repo_root=repo_root)
+        dm_inst = load_bot_instance(temp_name, mode_id="deathmatch", repo_root=repo_root)
+        assert ffa_inst.name == temp_name
+        assert dm_inst.name == temp_name
+        assert type(ffa_inst).__name__.endswith("FreeForAllBot")
+        assert type(dm_inst).__name__.endswith("DeathmatchBot")
+
+        # Run self-play test_local.py (FFA): default writes ONLY to self_test_logs/, NOT global replays/
         p_test = subprocess.run(
-            [sys.executable, str(contestant_dir / "test_local.py"), "--rounds", "2", "--duration", "10"],
+            [
+                sys.executable,
+                str(contestant_dir / "test_local.py"),
+                "--mode",
+                "free_for_all",
+                "--players",
+                "3",
+                "--rounds",
+                "1",
+                "--duration",
+                "8",
+                "--map-size",
+                "small",
+                "--hp",
+                "2",
+                "--no-self-damage",
+            ],
             cwd=str(contestant_dir),
             capture_output=True,
             text=True,
             check=False,
         )
         assert p_test.returncode == 0, p_test.stderr
+        assert "bot_free_for_all.py" in p_test.stdout
+        assert "[Bot Runtime Health & Latency]" in p_test.stdout
+
+        logs_dir = contestant_dir / "self_test_logs"
+        assert logs_dir.is_dir()
+        assert len(list(logs_dir.glob("*.json"))) == 1
+        mid_replays = set(replays_dir.glob("*.replay.json")) if replays_dir.is_dir() else set()
+        assert mid_replays == before_replays, "Default self-test must not pollute global replays/"
+
+        # Run self-play test_local.py (DM) with custom cols/rows + --save-replay
+        p_dm = subprocess.run(
+            [
+                sys.executable,
+                str(contestant_dir / "test_local.py"),
+                "--mode",
+                "deathmatch",
+                "--players",
+                "2",
+                "--duration",
+                "6",
+                "--cols",
+                "5",
+                "--rows",
+                "4",
+                "--save-replay",
+            ],
+            cwd=str(contestant_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p_dm.returncode == 0, p_dm.stderr
+        assert "bot_deathmatch.py" in p_dm.stdout
+        assert len(list(logs_dir.glob("*.json"))) == 2
+        after_save_replays = set(replays_dir.glob("*.replay.json")) if replays_dir.is_dir() else set()
+        assert len(after_save_replays - before_replays) == 1
 
         # Run review_matches.py (--list, --latest, --round 1 --timeline)
         for flag_args in (["--list"], ["--latest"], ["--latest", "--round", "1", "--timeline"]):
@@ -163,10 +256,149 @@ def test_cli_init_contestant_test_local_and_review_matches_cleanup() -> None:
         if contestant_dir.exists():
             shutil.rmtree(contestant_dir)
         after_replays = set(replays_dir.glob("*.replay.json")) if replays_dir.is_dir() else set()
-        created_replays = list(after_replays - before_replays)
-        for rp in created_replays:
+        for rp in after_replays - before_replays:
             rp.unlink(missing_ok=True)
             rp.with_name(rp.name.replace(".replay.json", ".frames.json.gz")).unlink(missing_ok=True)
+
+
+def test_strict_mode_loading_no_bot_py_fallback_and_module_isolation() -> None:
+    import pytest
+
+    repo_root = find_repo_root()
+    legacy_dir = repo_root / "contestants" / "tmp_legacy_only"
+    alpha_dir = repo_root / "contestants" / "tmp_iso_alpha"
+    beta_dir = repo_root / "contestants" / "tmp_iso_beta"
+    for d in (legacy_dir, alpha_dir, beta_dir):
+        if d.exists():
+            shutil.rmtree(d)
+
+    try:
+        # 1. Directory with only bot.py must NOT be discovered and must raise FileNotFoundError
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "bot.py").write_text(
+            "from tank_arena_sdk import Action, BaseBot, Observation\n"
+            "class Legacy(BaseBot):\n"
+            "    def act(self, obs: Observation) -> Action: return Action()\n",
+            encoding="utf-8",
+        )
+        discovered_ids = {b["id"] for b in discover_bots(repo_root=repo_root)}
+        assert "tmp_legacy_only" not in discovered_ids
+        with pytest.raises(FileNotFoundError):
+            load_bot_instance("tmp_legacy_only", mode_id="free_for_all", repo_root=repo_root)
+
+        # 2. Two contestants importing their own sibling shared.py must stay completely isolated
+        for name, d, tag in (
+            ("tmp_iso_alpha", alpha_dir, "ALPHA_SECRET"),
+            ("tmp_iso_beta", beta_dir, "BETA_SECRET"),
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "shared.py").write_text(f'TAG = "{tag}"\n', encoding="utf-8")
+            bot_code = (
+                "from shared import TAG\n"
+                "from tank_arena_sdk import Action, BaseBot, Observation\n"
+                "class IsoBot(BaseBot):\n"
+                f'    name = "{name}"\n'
+                "    def __init__(self):\n"
+                "        self.tag = TAG\n"
+                "    def act(self, obs: Observation) -> Action:\n"
+                "        return Action()\n"
+            )
+            (d / "bot_free_for_all.py").write_text(bot_code, encoding="utf-8")
+            (d / "bot_deathmatch.py").write_text(bot_code, encoding="utf-8")
+
+        b_alpha = load_bot_instance("tmp_iso_alpha", mode_id="free_for_all", repo_root=repo_root)
+        b_beta = load_bot_instance("tmp_iso_beta", mode_id="free_for_all", repo_root=repo_root)
+        assert getattr(b_alpha, "tag") == "ALPHA_SECRET"
+        assert getattr(b_beta, "tag") == "BETA_SECRET"
+    finally:
+        for d in (legacy_dir, alpha_dir, beta_dir):
+            if d.exists():
+                shutil.rmtree(d)
+
+
+def test_sync_contestants_updates_managed_files_preserving_strategy(tmp_path: Path) -> None:
+    repo_root = find_repo_root()
+    temp_name = "tmp_sync_bot"
+    contestant_dir = repo_root / "contestants" / temp_name
+    if contestant_dir.exists():
+        shutil.rmtree(contestant_dir)
+
+    custom_toml = tmp_path / "sync_override.toml"
+    custom_toml.write_text(
+        """
+[physics]
+forward_speed = 222.0
+bullet_speed = 333.0
+max_ammo = 9
+tank_radius = 16.0
+
+[mode]
+ffa_flood_window_sec = 40.0
+dm_duration_sec = 240.0
+""",
+        encoding="utf-8",
+    )
+
+    try:
+        assert cli_main(["init-contestant", temp_name, "--repo-root", str(repo_root)]) == 0
+
+        # Modify contestant-owned strategy files
+        custom_ffa = "# MY CUSTOM FFA STRATEGY\n" + (contestant_dir / "bot_free_for_all.py").read_text(encoding="utf-8")
+        custom_dm = "# MY CUSTOM DM STRATEGY\n" + (contestant_dir / "bot_deathmatch.py").read_text(encoding="utf-8")
+        custom_shared = "# MY CUSTOM SHARED\nVALUE = 99\n"
+        (contestant_dir / "bot_free_for_all.py").write_text(custom_ffa, encoding="utf-8")
+        (contestant_dir / "bot_deathmatch.py").write_text(custom_dm, encoding="utf-8")
+        (contestant_dir / "shared.py").write_text(custom_shared, encoding="utf-8")
+
+        # Dry-run should not change game_params.py
+        before_params = (contestant_dir / "game_params.py").read_text(encoding="utf-8")
+        rc_dry = cli_main(
+            [
+                "sync-contestants",
+                "--names",
+                temp_name,
+                "--config",
+                str(custom_toml),
+                "--repo-root",
+                str(repo_root),
+                "--dry-run",
+            ]
+        )
+        assert rc_dry == 0
+        assert (contestant_dir / "game_params.py").read_text(encoding="utf-8") == before_params
+
+        # Real sync updates managed files from custom_toml while preserving user strategy files
+        rc_sync = cli_main(
+            [
+                "sync-contestants",
+                "--names",
+                temp_name,
+                "--config",
+                str(custom_toml),
+                "--repo-root",
+                str(repo_root),
+            ]
+        )
+        assert rc_sync == 0
+
+        spec_text = (contestant_dir / "SDK_SPEC.md").read_text(encoding="utf-8")
+        params_text = (contestant_dir / "game_params.py").read_text(encoding="utf-8")
+        assert "222 px/s" in spec_text
+        assert "333 px/s" in spec_text
+        assert "40 s" in spec_text
+        assert "240 s" in spec_text
+        assert "forward_speed: float = 222.0" in params_text
+        assert "bullet_speed: float = 333.0" in params_text
+        assert "max_ammo: int = 9" in params_text
+        assert "tank_radius: float = 16.0" in params_text
+
+        # User-owned files MUST remain untouched
+        assert (contestant_dir / "bot_free_for_all.py").read_text(encoding="utf-8") == custom_ffa
+        assert (contestant_dir / "bot_deathmatch.py").read_text(encoding="utf-8") == custom_dm
+        assert (contestant_dir / "shared.py").read_text(encoding="utf-8") == custom_shared
+    finally:
+        if contestant_dir.exists():
+            shutil.rmtree(contestant_dir)
 
 
 def test_fastapi_rest_and_websocket_integration() -> None:
@@ -263,7 +495,11 @@ def test_root_game_config_toml_loads_and_matches_defaults() -> None:
     assert loaded.mode.ffa_flood_wave_safe_ratios == sorted(
         raw["mode"]["ffa_flood_wave_safe_ratios"], reverse=True
     )
-    assert loaded.mode.ffa_sudden_death_max_sec == raw["mode"]["ffa_sudden_death_max_sec"]
+    assert loaded.mode.ffa_sudden_death_window_sec == raw["mode"]["ffa_sudden_death_window_sec"]
+    assert loaded.mode.ffa_win_weight == raw["mode"]["ffa_win_weight"]
+    assert loaded.mode.ffa_kill_weight == raw["mode"]["ffa_kill_weight"]
+    assert loaded.mode.ffa_suicide_weight == raw["mode"]["ffa_suicide_weight"]
+    assert loaded.mode.ffa_placement_points == {}
     assert loaded.replay_keyframe_interval == raw["replay"]["replay_keyframe_interval"]
 
 
@@ -304,8 +540,8 @@ ffa_flood_warning_sec = 3.5
 ffa_flood_wave_safe_ratios = [0.75, 0.55, 0.40]
 ffa_poison_tick_interval = 0.25
 ffa_poison_damage = 2
+ffa_sudden_death_window_sec = 12.0
 ffa_sudden_death_blink_sec = 1.5
-ffa_sudden_death_max_sec = 60.0
 """,
         encoding="utf-8",
     )

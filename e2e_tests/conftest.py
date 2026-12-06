@@ -54,7 +54,11 @@ class TempContestantFactory:
         if files is None:
             from helpers.bots import normal_bot_source
 
-            file_map = {"bot.py": normal_bot_source(bot_name=bot_name)}
+            src = normal_bot_source(bot_name=bot_name)
+            file_map = {
+                "bot_free_for_all.py": src,
+                "bot_deathmatch.py": src,
+            }
         else:
             file_map = files
 

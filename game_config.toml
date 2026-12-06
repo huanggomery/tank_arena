@@ -75,21 +75,21 @@ charge_duration = 0.3       # 激光发射前蓄力时间 (s, 蓄力期间坦克
 [mode]
 mode_id = "free_for_all"    # 默认模式: "free_for_all" | "deathmatch"
 
-# --- 大乱斗 (Free-For-All) 缩圈与绝杀加时系数 ---
-ffa_flood_window_sec = 25.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
-ffa_flood_warning_sec = 2.5       # 每层缩圈黄框预警持续时间 (s)
+# --- 大乱斗 (Free-For-All) 缩圈与绝杀参数 ---
+ffa_flood_window_sec = 40.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
+ffa_flood_warning_sec = 4.0       # 每层缩圈黄框预警持续时间 (s)
 ffa_flood_wave_safe_ratios = [0.70, 0.40, 0.20]  # 逐波缩圈保留的安全区面积比例（为空则使用默认值 [0.70, 0.50, 0.30]）
 ffa_poison_tick_interval = 0.5    # 毒圈持续伤害触发间隔 (s)
 ffa_poison_damage = 1             # 每次毒圈造成的伤害值
-ffa_sudden_death_blink_sec = 2.0  # 绝杀加时内墙溶解前闪烁警告时长 (s)
-ffa_sudden_death_max_sec = 30.0  # 绝杀加时最大时长上限 (s, 0 表示不限制)
+ffa_sudden_death_window_sec = 10.0 # 回合倒计时剩余多少秒时强制进入 SUDDEN DEATH (s，不增加额外时长)
+ffa_sudden_death_blink_sec = 2.0  # 绝杀内墙溶解前闪烁警告时长 (s)
 
 # --- 大乱斗常规与计分参数 ---
 ffa_num_rounds = 10               # 默认小局数
 ffa_round_duration_sec = 90.0     # 默认单局时长 (s)
-ffa_win_weight = 5.0              # 胜场得分权重
-ffa_kill_weight = 2.0             # 击杀得分权重
-ffa_suicide_weight = 1.0          # 自杀扣分权重
+ffa_win_weight = 2.0              # 胜场得分权重
+ffa_kill_weight = 1.0             # 击杀得分权重
+ffa_suicide_weight = 0.0          # 自杀扣分权重（大乱斗默认不额外扣分）
 
 # --- 个人竞技 (Deathmatch) 参数 ---
 dm_duration_sec = 180.0           # 默认单场总时长 (s)
@@ -97,9 +97,7 @@ dm_respawn_delay = 2.0            # 阵亡后复活延迟 (s)
 dm_respawn_invuln = 1.5           # 复活后无敌保护时间 (s)
 
 [mode.ffa_placement_points]
-# 小局名次加分（第 2 名 +2, 第 3 名 +1）
-"2" = 2.0
-"3" = 1.0
+# 大乱斗已取消名次加分（如需自定义可配置如 "2" = 1.0）
 
 [replay]
 replay_keyframe_interval = 0.5    # 回放摘要关键帧采样间隔 (s)

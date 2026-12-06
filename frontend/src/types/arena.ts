@@ -1,15 +1,33 @@
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 8;
 
+export interface TankColorOption {
+  hex: string;
+  label: string;
+}
+
+export const TANK_COLOR_OPTIONS: ReadonlyArray<TankColorOption> = [
+  { hex: '#dc2626', label: '红色' },
+  { hex: '#f97316', label: '橙色' },
+  { hex: '#16a34a', label: '绿色' },
+  { hex: '#2563eb', label: '蓝色' },
+  { hex: '#9333ea', label: '紫色' },
+  { hex: '#ffffff', label: '白色' },
+  { hex: '#0891b2', label: '青色' },
+  { hex: '#db2777', label: '粉色' },
+  { hex: '#eab308', label: '黄色' },
+  { hex: '#27272a', label: '黑色' },
+];
+
 export const TANK_PALETTE = [
   '#dc2626',
-  '#d97706',
+  '#f97316',
   '#16a34a',
   '#2563eb',
   '#9333ea',
+  '#ffffff',
   '#0891b2',
   '#db2777',
-  '#4f46e5',
 ] as const;
 
 export type MapSize = 'small' | 'medium' | 'large';
@@ -243,8 +261,8 @@ export interface ServerGameConfig {
     ffa_flood_wave_safe_ratios: number[];
     ffa_poison_tick_interval: number;
     ffa_poison_damage: number;
+    ffa_sudden_death_window_sec: number;
     ffa_sudden_death_blink_sec: number;
-    ffa_sudden_death_max_sec: number;
   };
 }
 

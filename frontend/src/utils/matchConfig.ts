@@ -166,6 +166,16 @@ export function removeSeatFromDraft(seats: SeatDraft[], seatIndex: number): Seat
   return seats.filter((_, idx) => idx !== seatIndex);
 }
 
+export function updateSeatColor(
+  seats: SeatDraft[],
+  seatIndex: number,
+  nextColor: string,
+): SeatDraft[] {
+  const normalized = nextColor.trim();
+  if (!normalized) return seats;
+  return seats.map((s, idx) => (idx === seatIndex ? { ...s, color: normalized } : s));
+}
+
 export function buildMatchConfigPayload(
   draft: MatchFormDraft,
   bots: BotDescriptor[] = FALLBACK_BOTS,

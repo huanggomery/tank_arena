@@ -9,6 +9,8 @@ import numpy as np
 from tank_arena.core.config import MatchConfig, ParticipantConfig
 from tank_arena.core.geometry import (
     CircleTarget,
+    can_bullet_hit_target,
+    is_within_pickup_radius,
     step_bullet_ccd,
     step_tank_kinematics,
     trace_muzzle_spawn,
@@ -422,7 +424,7 @@ class SimulationEngine:
             for tank in self.world.tanks.values():
                 if not tank.alive:
                     continue
-                if math.hypot(tank.x - pickup.x, tank.y - pickup.y) <= pickup_r:
+                if is_within_pickup_radius(tank.x, tank.y, pickup.x, pickup.y, pickup_r):
                     picked_by = tank
                     break
             if picked_by is not None:
@@ -507,13 +509,14 @@ class SimulationEngine:
                 elapsed_in_step: float,
                 _b: BulletState = bullet,
             ) -> bool:
-                if target_id != _b.owner_id:
-                    return True
-                if not phys.self_damage_enabled:
-                    return False
-                total_bounces = _b.bounces_made + bounces_so_far
-                effective_age = _b.age + elapsed_in_step
-                return total_bounces > 0 or effective_age >= phys.self_damage_grace
+                return can_bullet_hit_target(
+                    target_id=target_id,
+                    owner_id=_b.owner_id,
+                    bounces_made=_b.bounces_made + bounces_so_far,
+                    age=_b.age + elapsed_in_step,
+                    self_damage_enabled=phys.self_damage_enabled,
+                    self_damage_grace=phys.self_damage_grace,
+                )
 
             res = step_bullet_ccd(
                 x=bullet.x,
@@ -589,8 +592,7 @@ class SimulationEngine:
 
         self.world.tick += 1
         self.world.elapsed += dt
-        if not self.world.sudden_death:
-            self.world.time_left = max(0.0, self.world.time_left - dt)
+        self.world.time_left = max(0.0, self.world.time_left - dt)
 
         # Decay laser flashes
         self._laser_flashes = [
@@ -642,6 +644,16 @@ class SimulationEngine:
                 and self.config.powerups.laser.charge_duration > 0.0
             )
             if not is_charging and not starting_laser_charge:
+                other_tank_obstacles = [
+                    CircleTarget(
+                        target_id=other.id,
+                        x=other.x,
+                        y=other.y,
+                        radius=phys.tank_radius,
+                    )
+                    for other in self.world.tanks.values()
+                    if other.alive and other.id != tank.id
+                ]
                 nx, ny, nangle = step_tank_kinematics(
                     x=tank.x,
                     y=tank.y,
@@ -657,6 +669,7 @@ class SimulationEngine:
                     backward_speed=phys.backward_speed,
                     turn_speed=phys.turn_speed,
                     relaxation_passes=phys.wall_slide_iterations,
+                    obstacles=other_tank_obstacles,
                 )
                 tank.x, tank.y, tank.angle = nx, ny, nangle
 

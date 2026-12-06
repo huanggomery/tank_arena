@@ -170,7 +170,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
           }
           rawMarkers.push({ frameIdx: index, kind: 'kill', title: '击杀' });
         } else if (ev.type === 'sudden_death_started') {
-          rawMarkers.push({ frameIdx: index, kind: 'sudden_death', title: '加时赛' });
+          rawMarkers.push({ frameIdx: index, kind: 'sudden_death', title: '绝杀阶段' });
         }
       }
 
@@ -339,7 +339,7 @@ export function ReplayPlayerView({
                   y: k.y,
                   color: k.color,
                   startedAt: nowMs,
-                  durationMs: 420,
+                  durationMs: 950,
                 });
               }
             }
@@ -488,7 +488,7 @@ export function ReplayPlayerView({
                   {roundCount > 1 ? `R${currentFrame.roundIndex}/${roundCount} · ` : ''}
                   {playing ? `REPLAY ${speed}x` : isRoundEnd ? '本局结束' : 'PAUSED'} ·{' '}
                   {currentFrame.state.sudden_death
-                    ? 'SUDDEN DEATH'
+                    ? `SUDDEN DEATH · ${formatClock(currentFrame.state.time_left)}`
                     : formatClock(currentFrame.state.time_left)}
                 </span>
               </div>

@@ -19,10 +19,10 @@
 
 ### 1. 大乱斗 (`free_for_all`)
 - **多小局淘汰制**：每小局最后存活的坦克获胜；支持 `2 ~ 8` 名玩家同场竞技。
-- **BFS 连通缩圈**：每小局最后 `25s` 从迷宫外围向 `safe_center` 推进毒圈（先黄框预警 `2.5s` 再转为红区持续伤害），并基于迷宫连通距离保证安全区始终单连通、不会出现死胡同孤岛。
-- **Sudden Death 绝杀加时**：倒计时归零若仍有 `>= 2` 名存活者，内墙闪烁 `2.0s` 后全部溶解，进入无时间限制的绝杀阶段直到决出唯一胜者。
+- **BFS 连通缩圈**：每小局最后 `40s` 开启逐波随机连通缩圈（每波先黄框预警 `4.0s` 再转为红区持续伤害），并基于迷宫连通距离保证安全区始终单连通、不会出现死胡同孤岛。
+- **Sudden Death 绝杀阶段**：倒计时进入最后 `10s` 且仍有 `>= 2` 名存活者时，内墙闪烁 `2.0s` 后全部溶解进入无遮挡绝杀阶段；**不增加额外时长**，倒计时归零仍未决出唯一胜者则本小局平局。
 - **计分与排名**：
-  - 总积分 = `5 × 胜场 + 2 × 击杀 + 名次分（第 2 名 +2 / 第 3 名 +1） - 1 × 自杀`
+  - 总积分 = `2 × 胜场 + 1 × 击杀`（无名次加分，无自杀扣分）
   - 排名优先级：`总积分 ↓` → `胜场 ↓` → `击杀 ↓` → `死亡 ↑`
 
 ### 2. 个人竞技 (`deathmatch`)
@@ -53,12 +53,18 @@
 项目内置 `baseline_random`、`baseline_greedy`、`baseline_bounce` 三个基线 Bot，并通过 `arena-cli` 为参赛者生成独立工作区：
 
 ```bash
-# 在 contestants/<name>/ 下生成 bot.py、SDK_SPEC.md、test_local.py、review_matches.py
+# 在 contestants/<name>/ 下生成双模式策略骨架与配置托管文件：
+#   选手编写：bot_free_for_all.py、bot_deathmatch.py、shared.py
+#   平台同步：SDK_SPEC.md、game_params.py、arena_physics.py、test_local.py、review_matches.py
 uv run arena-cli init-contestant my_bot
 
-# 本地快速无头验证与复盘
+# 修改 game_config.toml 后，一键同步更新所有参赛者目录的托管文件（绝不覆盖选手策略代码）
+uv run arena-cli sync-contestants
+
+# 本地全员镜像自测（默认 4 个自身实例对战，战报存入 self_test_logs/，不污染全局 replays/）
 cd contestants/my_bot
-uv run python test_local.py --rounds 5
+uv run python test_local.py --mode free_for_all --players 4 --rounds 1 --duration 45 --map-size small
+uv run python test_local.py --mode deathmatch --players 4 --duration 60 --cols 9 --rows 6 --timeline
 uv run python review_matches.py --latest --round 1 --timeline
 ```
 

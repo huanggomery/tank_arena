@@ -160,7 +160,7 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
                 y,
                 color: victim?.color ?? '#ef4444',
                 startedAt: now,
-                durationMs: 420,
+                durationMs: 950,
               });
             }
           });

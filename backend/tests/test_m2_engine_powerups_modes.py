@@ -272,9 +272,10 @@ def test_ffa_bfs_flood_connectivity_and_forced_sudden_death() -> None:
         mode=ModeConfig(
             mode_id="free_for_all",
             ffa_num_rounds=2,
-            ffa_round_duration_sec=30.0,
-            ffa_flood_window_sec=25.0,
-            ffa_flood_warning_sec=2.5,
+            ffa_round_duration_sec=50.0,
+            ffa_flood_window_sec=40.0,
+            ffa_flood_warning_sec=4.0,
+            ffa_sudden_death_window_sec=10.0,
             ffa_sudden_death_blink_sec=2.0,
         ),
         powerups=PowerUpConfig(enabled=False),
@@ -282,13 +283,20 @@ def test_ffa_bfs_flood_connectivity_and_forced_sudden_death() -> None:
     eng = SimulationEngine(cfg, seed=99)
 
     saw_hazard = False
-    for step_i in range(30 * 60 + 10):
+    first_warning_time_left: float | None = None
+    first_hazard_time_left: float | None = None
+    sd_trigger_time_left: float | None = None
+    for _ in range(50 * 60 + 10):
         # Keep both tanks at current safe_center so they survive into Sudden Death
         cx, cy = eng.maze.cell_center(*eng.world.safe_center)
-        eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
-        eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
+        eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 15.0, cy
+        eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 15.0, cy
         res = eng.step({"p1": Action(), "p2": Action()})
+        if first_warning_time_left is None and res.state_snapshot["warning_cells"]:
+            first_warning_time_left = res.time_left
         if res.state_snapshot["hazard_cells"]:
+            if first_hazard_time_left is None:
+                first_hazard_time_left = res.time_left
             saw_hazard = True
             # Verify all non-hazard cells form a SINGLE connected component in maze.adj!
             hazards = {tuple(c) for c in res.state_snapshot["hazard_cells"]}
@@ -310,19 +318,70 @@ def test_ffa_bfs_flood_connectivity_and_forced_sudden_death() -> None:
                         q.append(nb)
             assert visited == safe_set
         if eng.world.sudden_death:
+            sd_trigger_time_left = res.time_left
             break
 
     assert saw_hazard
+    assert first_warning_time_left is not None and 39.5 <= first_warning_time_left <= 40.0
+    assert first_hazard_time_left is not None and 35.5 <= first_hazard_time_left <= 36.1
+    assert sd_trigger_time_left is not None and 9.9 <= sd_trigger_time_left <= 10.0
     assert eng.world.sudden_death
     assert eng.world.wall_blink
     assert any(w.is_inner for w in eng.world.walls)
 
-    # Advance 2.1s -> all inner walls dissolved!
+    # Advance 2.1s -> all inner walls dissolved while time_left keeps ticking down (~7.9s left)
     for _ in range(int(2.1 * 60)):
+        cx, cy = eng.maze.cell_center(*eng.world.safe_center)
+        eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 15.0, cy
+        eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 15.0, cy
         eng.step({"p1": Action(), "p2": Action()})
     assert eng.world.walls_dissolved
     assert not eng.world.wall_blink
     assert all(not w.is_inner for w in eng.world.walls)
+    assert not eng.world.round_over
+    assert 7.5 <= eng.world.time_left <= 8.1
+
+    # Advance remaining ~8s -> round ends strictly at time_left == 0 with NO extra overtime!
+    for _ in range(int(8.5 * 60)):
+        cx, cy = eng.maze.cell_center(*eng.world.safe_center)
+        eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 15.0, cy
+        eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 15.0, cy
+        res = eng.step({"p1": Action(), "p2": Action()})
+        if res.round_over:
+            break
+    assert eng.world.round_over
+    assert eng.world.round_winner_id is None
+    assert eng.world.time_left == 0.0
+    assert abs(eng.world.elapsed - 50.0) <= 0.1
+
+
+def test_ffa_scoring_no_placement_no_suicide_penalty() -> None:
+    cfg = MatchConfig(
+        mode=ModeConfig(mode_id="free_for_all", ffa_num_rounds=1),
+        powerups=PowerUpConfig(enabled=False),
+        participants=[
+            ParticipantConfig(id="p1", name="P1", role="bot", color="#dc2626"),
+            ParticipantConfig(id="p2", name="P2", role="bot", color="#2563eb"),
+            ParticipantConfig(id="p3", name="P3", role="bot", color="#16a34a"),
+        ],
+    )
+    eng = SimulationEngine(cfg, seed=5)
+    p1, p2, p3 = eng.world.tanks["p1"], eng.world.tanks["p2"], eng.world.tanks["p3"]
+
+    # p3 commits suicide -> tracked in suicides stat, but score stays 0 (no deduction)
+    eng.apply_damage(p3, attacker_id="p3", amount=1, source="bullet", cause="self_ricochet")
+    assert not p3.alive
+    assert p3.suicides == 1
+    assert p3.score == 0.0
+
+    # p1 kills p2 -> round ends; p1 gets 2 (win) + 1 (kill) = 3.0; p2 (2nd place) gets 0.0 (no placement bonus)
+    eng.apply_damage(p2, attacker_id="p1", amount=1, source="bullet", cause="direct_hit")
+    res = eng.step({"p1": Action(), "p2": Action(), "p3": Action()})
+    assert res.round_over
+    assert res.round_winner_id == "p1"
+    assert p1.wins == 1 and p1.kills == 1 and p1.score == 3.0
+    assert p2.score == 0.0
+    assert p3.score == 0.0
 
 
 def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
@@ -342,15 +401,16 @@ def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
     norm = ModeConfig(ffa_flood_wave_safe_ratios=[0.30, 0.70, 0.50])
     assert norm.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
 
-    # On a large maze (13x9 = 117 cells), [0.70, 0.50, 0.30] produces 3 exact waves
+    # On a large maze (13x9 = 117 cells), [0.70, 0.50, 0.30] produces 3 exact waves before Sudden Death
     cfg = _two_player_config(
         maze=MazeConfig(map_size="large"),
         mode=ModeConfig(
             mode_id="free_for_all",
             ffa_num_rounds=1,
-            ffa_round_duration_sec=30.0,
-            ffa_flood_window_sec=25.0,
-            ffa_flood_warning_sec=2.5,
+            ffa_round_duration_sec=50.0,
+            ffa_flood_window_sec=40.0,
+            ffa_flood_warning_sec=4.0,
+            ffa_sudden_death_window_sec=10.0,
             ffa_flood_wave_safe_ratios=[0.70, 0.50, 0.30],
         ),
         powerups=PowerUpConfig(enabled=False),
@@ -362,10 +422,10 @@ def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
         wave_hazards: list[set[tuple[int, int]]] = []
         centers: list[tuple[int, int]] = []
         prev_hazards: set[tuple[int, int]] = set()
-        for _ in range(30 * 60):
+        for _ in range(50 * 60):
             cx, cy = eng.maze.cell_center(*eng.world.safe_center)
-            eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 10.0, cy
-            eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 10.0, cy
+            eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 15.0, cy
+            eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 15.0, cy
             res = eng.step({"p1": Action(), "p2": Action()})
             cur_hazards = {tuple(c) for c in res.state_snapshot["hazard_cells"]}
             if cur_hazards != prev_hazards:

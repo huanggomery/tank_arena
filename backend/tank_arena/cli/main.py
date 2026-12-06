@@ -6,7 +6,12 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from tank_arena.cli.scaffold import init_contestant
+from tank_arena.cli.scaffold import (
+    MANAGED_FILES,
+    USER_STARTER_FILES,
+    init_contestant,
+    sync_contestants,
+)
 from tank_arena.controllers import find_repo_root
 from tank_arena.core.config import CONFIG_ENV_VAR, ParticipantConfig, load_match_config
 from tank_arena.replay import run_headless_match
@@ -16,9 +21,38 @@ PALETTE = ["#dc2626", "#d97706", "#16a34a", "#2563eb", "#9333ea", "#0891b2"]
 
 def _cmd_init_contestant(args: argparse.Namespace) -> int:
     root = find_repo_root(Path(args.repo_root) if args.repo_root else None)
-    target = init_contestant(args.name, repo_root=root, force=args.force)
+    target = init_contestant(
+        args.name,
+        repo_root=root,
+        force=args.force,
+        config_path=args.config,
+    )
     print(f"Initialized contestant workspace: {target}")
-    print("Files created: bot.py, SDK_SPEC.md, test_local.py, review_matches.py")
+    print(f"Strategy files (yours):   {', '.join(USER_STARTER_FILES)}")
+    print(f"Managed files (synced):   {', '.join(MANAGED_FILES)}")
+    return 0
+
+
+def _cmd_sync_contestants(args: argparse.Namespace) -> int:
+    root = find_repo_root(Path(args.repo_root) if args.repo_root else None)
+    names = [n.strip() for n in args.names.split(",") if n.strip()] if args.names else None
+    results = sync_contestants(
+        repo_root=root,
+        names=names,
+        config_path=args.config,
+        dry_run=args.dry_run,
+    )
+    if not results:
+        print("No contestant directories found under contestants/.")
+        return 0
+    action = "Would sync" if args.dry_run else "Synced"
+    for item in results:
+        print(f"{action} '{item['name']}': {', '.join(item['updated_files'])}")
+        if item["missing_mode_files"]:
+            print(
+                f"  Warning: '{item['name']}' is missing required mode files: "
+                f"{', '.join(item['missing_mode_files'])}"
+            )
     return 0
 
 
@@ -98,11 +132,29 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="arena-cli", description="Tank Arena CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init-contestant", help="Create an isolated contestant workspace under contestants/<name>")
+    p_init = sub.add_parser(
+        "init-contestant",
+        help="Create an isolated dual-mode contestant workspace under contestants/<name>",
+    )
     p_init.add_argument("name", help="Contestant name (e.g. claude_bot)")
     p_init.add_argument("--force", action="store_true", help="Overwrite if directory exists")
     p_init.add_argument("--repo-root", default=None, help="Override repository root path")
+    p_init.add_argument("--config", default=None, help="Override game_config.toml path")
     p_init.set_defaults(func=_cmd_init_contestant)
+
+    p_sync = sub.add_parser(
+        "sync-contestants",
+        help="Sync managed files (SDK_SPEC.md, game_params.py, arena_physics.py, test_local.py, review_matches.py) from game_config.toml",
+    )
+    p_sync.add_argument(
+        "--names",
+        default=None,
+        help="Optional comma-separated contestant names to sync (default: all)",
+    )
+    p_sync.add_argument("--config", default=None, help="Override game_config.toml path")
+    p_sync.add_argument("--repo-root", default=None, help="Override repository root path")
+    p_sync.add_argument("--dry-run", action="store_true", help="Preview updates without writing files")
+    p_sync.set_defaults(func=_cmd_sync_contestants)
 
     p_run = sub.add_parser("run", help="Run a headless match and write replay JSON")
     p_run.add_argument("--mode", choices=["free_for_all", "deathmatch"], default=None)

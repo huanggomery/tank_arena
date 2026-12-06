@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any
 
-from tank_arena.core.geometry import CircleTarget, trace_laser_beam
+from tank_arena.core.geometry import CircleTarget, can_laser_hit_target, trace_laser_beam
 from tank_arena.core.types import ActiveWeaponState, BuffState
 
 from .base import BasePowerUp, PowerUpRegistry
@@ -279,9 +279,13 @@ class LaserPowerUp(BasePowerUp):
         for hit in trace.hits:
             if hit.target_id in damaged_ids:
                 continue
-            if hit.target_id == tank.id:
-                if hit.segment_index == 0 or not phys.self_damage_enabled:
-                    continue
+            if not can_laser_hit_target(
+                target_id=hit.target_id,
+                shooter_id=tank.id,
+                segment_index=hit.segment_index,
+                self_damage_enabled=phys.self_damage_enabled,
+            ):
+                continue
             target_tank = world.tanks.get(hit.target_id)
             if target_tank is None or not target_tank.alive:
                 continue

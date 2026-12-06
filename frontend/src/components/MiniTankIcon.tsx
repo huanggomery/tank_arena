@@ -1,3 +1,5 @@
+import { getReadableAccentColor } from '../utils/color';
+
 interface MiniTankIconProps {
   color: string;
   size?: number;
@@ -80,8 +82,8 @@ export function MiniTankIcon({
         <g strokeLinecap="round">
           <line x1="4" y1="6" x2="40" y2="44" stroke="#ffffff" strokeWidth="6" strokeOpacity="0.82" />
           <line x1="40" y1="6" x2="4" y2="44" stroke="#ffffff" strokeWidth="6" strokeOpacity="0.82" />
-          <line x1="4" y1="6" x2="40" y2="44" stroke={color} strokeWidth="3.6" />
-          <line x1="40" y1="6" x2="4" y2="44" stroke={color} strokeWidth="3.6" />
+          <line x1="4" y1="6" x2="40" y2="44" stroke={getReadableAccentColor(color)} strokeWidth="3.6" />
+          <line x1="40" y1="6" x2="4" y2="44" stroke={getReadableAccentColor(color)} strokeWidth="3.6" />
         </g>
       )}
     </svg>

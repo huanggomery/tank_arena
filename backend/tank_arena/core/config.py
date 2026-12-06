@@ -104,19 +104,19 @@ class ModeConfig(BaseModel):
     dm_respawn_invuln: float = Field(default=1.5, ge=0.0)
     ffa_num_rounds: int = Field(default=10, ge=1, le=600)
     ffa_round_duration_sec: float = Field(default=90.0, ge=5.0, le=600.0)
-    ffa_win_weight: float = 5.0
-    ffa_kill_weight: float = 2.0
-    ffa_placement_points: dict[int, float] = Field(default_factory=lambda: {2: 2.0, 3: 1.0})
-    ffa_suicide_weight: float = 1.0
-    ffa_flood_window_sec: float = 25.0
-    ffa_flood_warning_sec: float = 2.5
+    ffa_win_weight: float = 2.0
+    ffa_kill_weight: float = 1.0
+    ffa_placement_points: dict[int, float] = Field(default_factory=dict)
+    ffa_suicide_weight: float = 0.0
+    ffa_flood_window_sec: float = 40.0
+    ffa_flood_warning_sec: float = 4.0
     ffa_flood_wave_safe_ratios: list[float] = Field(
         default_factory=lambda: [0.70, 0.50, 0.30]
     )
     ffa_poison_tick_interval: float = Field(default=0.5, gt=0.0)
     ffa_poison_damage: int = Field(default=1, ge=1)
+    ffa_sudden_death_window_sec: float = Field(default=10.0, ge=0.0)
     ffa_sudden_death_blink_sec: float = Field(default=2.0, ge=0.0)
-    ffa_sudden_death_max_sec: float = Field(default=120.0, ge=0.0)
 
     @field_validator("ffa_flood_wave_safe_ratios")
     @classmethod

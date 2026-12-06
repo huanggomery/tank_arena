@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { GameModeId, ReplayListItem } from '../types/arena';
 import { formatClock } from '../utils/canvasMath';
+import { getReadableAccentColor } from '../utils/color';
 import { MiniTankIcon } from './MiniTankIcon';
 
 interface ReplayListViewProps {
@@ -163,7 +164,7 @@ export function ReplayListView({
                         {winner?.name ? (
                           <span className="font-bold text-sm text-zinc-900">
                             冠军:{' '}
-                            <span style={{ color: winnerColor }}>{winner.name}</span>
+                            <span style={{ color: getReadableAccentColor(winnerColor) }}>{winner.name}</span>
                           </span>
                         ) : (
                           <span className="font-bold text-sm text-zinc-700">{item.match_id}</span>

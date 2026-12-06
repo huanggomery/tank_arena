@@ -47,10 +47,11 @@ class MatchSession:
 
     def _load_bots(self) -> None:
         self.close_bots()
+        mode_id = self.engine.config.mode.mode_id
         for p in self.engine.config.participants:
             if p.role == "bot":
                 bot_id = p.bot_id or "baseline_random"
-                bot_inst = load_bot_instance(bot_id, repo_root=self.repo_root)
+                bot_inst = load_bot_instance(bot_id, mode_id=mode_id, repo_root=self.repo_root)
                 self.guards[p.id] = BotGuard(bot_id=p.id, bot=bot_inst, timeout_ms=15.0)
 
     def _begin_current_round(self) -> None:
@@ -172,14 +173,7 @@ class MatchSession:
         if self._replay_saved or not self.save_replay:
             return
         self._replay_saved = True
-        bot_stats = {
-            tid: {
-                "timeout_count": g.timeout_count,
-                "error_count": g.error_count,
-                "errors": g.errors,
-            }
-            for tid, g in self.guards.items()
-        }
+        bot_stats = {tid: g.stats_dict() for tid, g in self.guards.items()}
         self.recorder.set_bot_stats(bot_stats)
         self.recorder.save(self.repo_root / "replays")
 

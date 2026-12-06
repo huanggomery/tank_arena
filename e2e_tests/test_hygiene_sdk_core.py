@@ -653,12 +653,13 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert mode.dm_respawn_invuln == 1.5
     assert mode.ffa_num_rounds == 10
     assert mode.ffa_round_duration_sec == 90.0
-    assert mode.ffa_win_weight == 5.0
-    assert mode.ffa_kill_weight == 2.0
-    assert mode.ffa_placement_points == {2: 2.0, 3: 1.0}
-    assert mode.ffa_suicide_weight == 1.0
-    assert mode.ffa_flood_window_sec == 25.0
-    assert mode.ffa_flood_warning_sec == 2.5
+    assert mode.ffa_win_weight == 2.0
+    assert mode.ffa_kill_weight == 1.0
+    assert mode.ffa_placement_points == {}
+    assert mode.ffa_suicide_weight == 0.0
+    assert mode.ffa_flood_window_sec == 40.0
+    assert mode.ffa_flood_warning_sec == 4.0
+    assert mode.ffa_sudden_death_window_sec == 10.0
     assert mode.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
 
 

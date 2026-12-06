@@ -9,6 +9,13 @@ from typing import Any
 from tank_arena.bots import BUILTIN_BOTS
 from tank_arena.sdk import BaseBot
 
+CONTESTANT_REQUIRED_MODES: tuple[str, ...] = ("free_for_all", "deathmatch")
+
+
+def bot_filename_for_mode(mode_id: str) -> str:
+    """Return the strict contestant entrypoint filename for a given mode_id."""
+    return f"bot_{mode_id}.py"
+
 
 def find_repo_root(start: Path | None = None) -> Path:
     """Locate the Tank Arena project root containing pyproject.toml."""
@@ -21,7 +28,11 @@ def find_repo_root(start: Path | None = None) -> Path:
 
 
 def discover_bots(repo_root: Path | None = None) -> list[dict[str, str]]:
-    """Discover contestants/<name>/bot.py (concise name '<name>') and built-in baselines."""
+    """Discover compliant contestants/<name>/ directories and built-in baselines.
+
+    A contestant directory is valid iff it provides all required mode entrypoints
+    (bot_free_for_all.py and bot_deathmatch.py).
+    """
     root = find_repo_root(repo_root)
     results: list[dict[str, str]] = []
 
@@ -30,7 +41,7 @@ def discover_bots(repo_root: Path | None = None) -> list[dict[str, str]]:
         for entry in sorted(contestants_dir.iterdir(), key=lambda p: p.name):
             if not entry.is_dir() or entry.name.startswith(".") or entry.name.startswith("__"):
                 continue
-            if (entry / "bot.py").is_file():
+            if all((entry / bot_filename_for_mode(m)).is_file() for m in CONTESTANT_REQUIRED_MODES):
                 results.append(
                     {
                         "id": entry.name,
@@ -52,20 +63,35 @@ def discover_bots(repo_root: Path | None = None) -> list[dict[str, str]]:
 
 
 def load_bot_from_file(bot_file: Path, module_tag: str | None = None) -> BaseBot:
-    """Dynamically hot-load a BaseBot subclass from a Python file."""
+    """Dynamically hot-load a BaseBot subclass with per-contestant local import isolation."""
     path = bot_file.resolve()
     if not path.is_file():
         raise FileNotFoundError(f"Bot file not found: {path}")
 
-    tag = module_tag or f"tank_arena_contestant_{path.parent.name}"
+    tag = module_tag or f"tank_arena_contestant_{path.parent.name}_{path.stem}"
     unique_mod = f"{tag}_{abs(hash((str(path), path.stat().st_mtime_ns)))}"
     spec = importlib.util.spec_from_file_location(unique_mod, str(path))
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not create module spec for {path}")
 
     module = importlib.util.module_from_spec(spec)
-    # Allow contestant local imports from its own directory
-    parent_dir = str(path.parent)
+    parent_path = path.parent
+    parent_dir = str(parent_path)
+
+    # Identify local sibling modules/packages inside the contestant directory
+    # and isolate sys.modules so multiple contestants cannot cross-contaminate.
+    local_mod_names: set[str] = set()
+    for item in parent_path.iterdir():
+        if item.is_file() and item.suffix == ".py" and item.name != path.name:
+            local_mod_names.add(item.stem)
+        elif item.is_dir() and (item / "__init__.py").is_file():
+            local_mod_names.add(item.name)
+
+    saved_modules: dict[str, Any] = {}
+    for mod_name in list(sys.modules.keys()):
+        if mod_name.split(".", 1)[0] in local_mod_names:
+            saved_modules[mod_name] = sys.modules.pop(mod_name)
+
     added_path = False
     if parent_dir not in sys.path:
         sys.path.insert(0, parent_dir)
@@ -75,6 +101,10 @@ def load_bot_from_file(bot_file: Path, module_tag: str | None = None) -> BaseBot
     finally:
         if added_path and parent_dir in sys.path:
             sys.path.remove(parent_dir)
+        for mod_name in list(sys.modules.keys()):
+            if mod_name.split(".", 1)[0] in local_mod_names:
+                sys.modules.pop(mod_name, None)
+        sys.modules.update(saved_modules)
 
     candidates: list[type[BaseBot]] = []
     for _, obj in inspect.getmembers(module, inspect.isclass):
@@ -94,15 +124,25 @@ BOT_ALIASES: dict[str, str] = {
 }
 
 
-def load_bot_instance(bot_id: str, repo_root: Path | None = None) -> BaseBot:
-    """Load a bot instance by id (hot-reloading contestants/<name>/bot.py on every call)."""
+def load_bot_instance(
+    bot_id: str,
+    *,
+    mode_id: str,
+    repo_root: Path | None = None,
+) -> BaseBot:
+    """Load a bot instance by id and game mode (strictly loads contestants/<id>/bot_<mode_id>.py)."""
     resolved_id = BOT_ALIASES.get(bot_id, bot_id)
     if resolved_id in BUILTIN_BOTS:
         return BUILTIN_BOTS[resolved_id]()
 
     root = find_repo_root(repo_root)
-    contestant_file = root / "contestants" / bot_id / "bot.py"
-    if contestant_file.is_file():
-        return load_bot_from_file(contestant_file, module_tag=f"contestant_{bot_id}")
+    contestant_dir = root / "contestants" / bot_id
+    if not contestant_dir.is_dir():
+        raise KeyError(f"Unknown bot_id: {bot_id!r}")
 
-    raise KeyError(f"Unknown bot_id: {bot_id!r}")
+    contestant_file = contestant_dir / bot_filename_for_mode(mode_id)
+    if not contestant_file.is_file():
+        raise FileNotFoundError(
+            f"Contestant {bot_id!r} missing mode entrypoint: {contestant_file}"
+        )
+    return load_bot_from_file(contestant_file, module_tag=f"contestant_{bot_id}_{mode_id}")

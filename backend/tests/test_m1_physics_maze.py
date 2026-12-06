@@ -721,3 +721,133 @@ def test_bullet_target_filter_receives_exact_substep_hit_time() -> None:
     assert res.hit_target_id == "t1"
     assert len(observed_times) == 1
     assert math.isclose(observed_times[0], 0.15, abs_tol=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# 8. Tank-to-Tank Non-Pushing Collision & SDK Physics 1:1 Equivalence
+# ---------------------------------------------------------------------------
+
+
+def test_tank_to_tank_head_on_and_glancing_non_pushing_collision() -> None:
+    dt = 1.0 / 60.0
+    other = CircleTarget(target_id="t2", x=130.0, y=100.0, radius=14.0)
+
+    # Head-on approach stops cleanly at 130 - 28 = 102 without modifying obstacle
+    x, y = 100.0, 100.0
+    for _ in range(15):
+        x, y, _ = step_tank_kinematics(
+            x, y, 0.0, move=1, turn=0, walls=[], arena_width=700.0, arena_height=500.0, dt=dt, obstacles=[other]
+        )
+    assert math.isclose(x, 102.0, abs_tol=1e-6)
+    assert math.isclose(y, 100.0, abs_tol=1e-6)
+    assert (other.x, other.y) == (130.0, 100.0)
+
+    # Glancing approach off-center slides around obstacle hull while keeping distance >= 28
+    gx, gy = 100.0, 90.0
+    for _ in range(25):
+        gx, gy, _ = step_tank_kinematics(
+            gx, gy, 0.0, move=1, turn=0, walls=[], arena_width=700.0, arena_height=500.0, dt=dt, obstacles=[other]
+        )
+        assert math.hypot(gx - other.x, gy - other.y) >= 28.0 - 1e-5
+    assert gy < 90.0
+
+
+def test_tank_to_tank_wedge_guard_prevents_wall_squeeze_clipping() -> None:
+    dt = 1.0 / 60.0
+    # Top wall y=0, bottom horizontal wall y=50 (channel height 50 < 2*28=56; tank at y=25 blocks channel)
+    corridor = [
+        WallSegment(x1=0.0, y1=0.0, x2=300.0, y2=0.0, is_inner=False),
+        WallSegment(x1=0.0, y1=50.0, x2=300.0, y2=50.0, is_inner=True),
+    ]
+    blocker = CircleTarget(target_id="blocker", x=128.0, y=25.0, radius=14.0)
+
+    # Moving tank at (100, 25) trying to force past blocker inside narrow 50px corridor
+    x, y = 100.0, 25.0
+    for _ in range(30):
+        x, y, _ = step_tank_kinematics(
+            x, y, 0.0, move=1, turn=0, walls=corridor, arena_width=300.0, arena_height=200.0, dt=dt, obstacles=[blocker]
+        )
+        assert 14.0 - 1e-5 <= y <= 36.0 + 1e-5
+        assert math.hypot(x - blocker.x, y - blocker.y) >= 28.0 - 1e-4
+    assert x <= 100.01
+
+
+def test_engine_tank_collision_mutual_no_push_and_dead_tank_passthrough() -> None:
+    from tank_arena.core.config import ParticipantConfig
+    from tank_arena.core.engine import SimulationEngine
+    from tank_arena.sdk import Action
+
+    cfg = MatchConfig(
+        participants=[
+            ParticipantConfig(id="p1", name="P1", role="bot"),
+            ParticipantConfig(id="p2", name="P2", role="bot"),
+            ParticipantConfig(id="p3", name="P3", role="bot"),
+        ]
+    )
+    eng = SimulationEngine(cfg, seed=1)
+    eng.world.walls = []  # Clear inner walls for deterministic open-space collision check
+
+    t1 = eng.world.tanks["p1"]
+    t2 = eng.world.tanks["p2"]
+    t3 = eng.world.tanks["p3"]
+    t1.x, t1.y, t1.angle = 200.0, 200.0, 0.0
+    t2.x, t2.y, t2.angle = 230.0, 200.0, math.pi
+    t3.x, t3.y, t3.angle = 600.0, 400.0, 0.0
+
+    # Stationary t2 must NOT be pushed when t1 drives into it
+    for _ in range(20):
+        eng.step({"p1": Action(move=1, turn=0, fire=False), "p2": Action()})
+    assert math.isclose(t2.x, 230.0, abs_tol=1e-9)
+    assert math.isclose(t2.y, 200.0, abs_tol=1e-9)
+    assert math.isclose(t1.x, 202.0, abs_tol=1e-6)
+
+    # Mutual head-on drive: neither overlaps nor pushes past the other
+    for _ in range(20):
+        eng.step({"p1": Action(move=1, turn=0, fire=False), "p2": Action(move=1, turn=0, fire=False)})
+    assert math.hypot(t1.x - t2.x, t1.y - t2.y) >= 28.0 - 1e-5
+    assert t1.x < t2.x
+
+    # Dead tank no longer blocks movement
+    t2.alive = False
+    for _ in range(30):
+        eng.step({"p1": Action(move=1, turn=0, fire=False)})
+    assert t1.x > t2.x
+
+
+def test_sdk_physics_1to1_identity_with_core_geometry() -> None:
+    from tank_arena.core import geometry as core_geom
+    from tank_arena.sdk import physics as sdk_phys
+
+    for sym in (
+        "CircleTarget",
+        "BulletStepResult",
+        "MuzzleSpawnResult",
+        "LaserTargetHit",
+        "LaserTraceResult",
+        "closest_point_on_segment",
+        "resolve_circle_walls",
+        "step_tank_kinematics",
+        "segment_intersection",
+        "segment_circle_intersection",
+        "step_bullet_ccd",
+        "trace_muzzle_spawn",
+        "trace_laser_beam",
+        "can_bullet_hit_target",
+        "can_laser_hit_target",
+        "is_within_pickup_radius",
+        "world_to_cell",
+        "cell_center",
+    ):
+        assert getattr(core_geom, sym) is getattr(sdk_phys, sym)
+
+    assert sdk_phys.can_bullet_hit_target("p1", "p1", bounces_made=0, age=0.05) is False
+    assert sdk_phys.can_bullet_hit_target("p1", "p1", bounces_made=1, age=0.05) is True
+    assert sdk_phys.can_bullet_hit_target("p1", "p1", bounces_made=0, age=0.20) is True
+    assert sdk_phys.can_bullet_hit_target("p1", "p1", bounces_made=1, age=0.20, self_damage_enabled=False) is False
+    assert sdk_phys.can_laser_hit_target("p1", "p1", segment_index=0) is False
+    assert sdk_phys.can_laser_hit_target("p1", "p1", segment_index=1) is True
+    assert sdk_phys.can_laser_hit_target("p1", "p1", segment_index=1, self_damage_enabled=False) is False
+    assert sdk_phys.is_within_pickup_radius(0.0, 0.0, 24.0, 0.0, 24.0) is True
+    assert sdk_phys.is_within_pickup_radius(0.0, 0.0, 24.1, 0.0, 24.0) is False
+    assert sdk_phys.world_to_cell(150.0, 250.0, 7, 5, 100.0) == (1, 2)
+    assert sdk_phys.cell_center(1, 2, 100.0) == (150.0, 250.0)

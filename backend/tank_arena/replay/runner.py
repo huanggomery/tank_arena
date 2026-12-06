@@ -25,11 +25,12 @@ def run_headless_match(
     recorder = ReplayRecorder(engine.config, seed=seed)
 
     guards: dict[str, BotGuard] = {}
+    mode_id = engine.config.mode.mode_id
     try:
         for p in engine.config.participants:
             if p.role == "bot":
                 bot_id = p.bot_id or "baseline_random"
-                bot_inst = load_bot_instance(bot_id, repo_root=root)
+                bot_inst = load_bot_instance(bot_id, mode_id=mode_id, repo_root=root)
                 guards[p.id] = BotGuard(bot_id=p.id, bot=bot_inst, timeout_ms=timeout_ms)
 
         cfg_dict = engine.config.model_dump()
@@ -59,14 +60,7 @@ def run_headless_match(
                 break
             engine.start_next_round()
 
-        bot_stats = {
-            tid: {
-                "timeout_count": g.timeout_count,
-                "error_count": g.error_count,
-                "errors": g.errors,
-            }
-            for tid, g in guards.items()
-        }
+        bot_stats = {tid: g.stats_dict() for tid, g in guards.items()}
         recorder.set_bot_stats(bot_stats)
         if not recorder.final_standings:
             recorder.final_standings = engine.mode.compute_standings(engine.world, engine.config)
@@ -82,6 +76,7 @@ def run_headless_match(
             "rounds_played": len(recorder.rounds),
             "standings": recorder.final_standings,
             "bot_errors": bot_stats,
+            "replay_data": recorder.to_dict(),
         }
     finally:
         for g in guards.values():

@@ -12,8 +12,10 @@ import {
   clampInt,
   clampNumber,
   removeSeatFromDraft,
+  updateSeatColor,
   updateSeatSelectionUnique,
 } from '../utils/matchConfig';
+import { SeatColorPicker } from './SeatColorPicker';
 
 interface NumericInputProps {
   value: number;
@@ -426,15 +428,23 @@ export function ModeSetupView({
                     {draft.seats.map((seat, idx) => {
                       const isHuman =
                         seat.selection === 'human_p1' || seat.selection === 'human_p2';
+                      const otherColors = new Set(
+                        draft.seats
+                          .filter((_, i) => i !== idx)
+                          .map((s) => s.color.toLowerCase()),
+                      );
                       return (
                         <div
                           key={seat.uid}
                           className="px-3 py-2.5 flex items-center justify-between gap-2"
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-3 h-3 rounded-[3px] shrink-0"
-                              style={{ backgroundColor: seat.color }}
+                            <SeatColorPicker
+                              color={seat.color}
+                              usedColors={otherColors}
+                              onChange={(nextColor) =>
+                                patch({ seats: updateSeatColor(draft.seats, idx, nextColor) })
+                              }
                             />
                             <span className="font-bold text-zinc-900">席位 {idx + 1}</span>
                             <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 text-[10px] font-semibold text-zinc-600">

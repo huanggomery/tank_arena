@@ -2,49 +2,302 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from typing import Any
+
+from tank_arena.controllers.loader import CONTESTANT_REQUIRED_MODES, bot_filename_for_mode
+from tank_arena.core.config import MatchConfig, load_match_config
 
 VALID_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
 
+MANAGED_FILES: tuple[str, ...] = (
+    "SDK_SPEC.md",
+    "game_params.py",
+    "arena_physics.py",
+    "test_local.py",
+    "review_matches.py",
+)
 
-def _bot_py_template(name: str) -> str:
-    class_name = "".join(part.capitalize() for part in re.split(r"[_-]+", name) if part) + "Bot"
+USER_STARTER_FILES: tuple[str, ...] = (
+    bot_filename_for_mode("free_for_all"),
+    bot_filename_for_mode("deathmatch"),
+    "shared.py",
+)
+
+
+def _camel_prefix(name: str) -> str:
+    return "".join(part.capitalize() for part in re.split(r"[_-]+", name) if part)
+
+
+def _physics_source_path() -> Path:
+    return Path(__file__).resolve().parents[1] / "sdk" / "physics.py"
+
+
+def _arena_physics_py_content() -> str:
+    banner = (
+        "# ==============================================================================\n"
+        "# PLATFORM-PROVIDED FILE — DO NOT EDIT MANUALLY\n"
+        "# 1:1 mirror of Tank Arena's deterministic physics & collision engine.\n"
+        "# ==============================================================================\n"
+    )
+    return banner + _physics_source_path().read_text(encoding="utf-8")
+
+
+def _game_params_py_template(cfg: MatchConfig) -> str:
+    p = cfg.physics
+    m = cfg.maze
+    pu = cfg.powerups
+    md = cfg.mode
+    placement_items = ", ".join(
+        f"{int(k)}: {float(v)!r}" for k, v in sorted(md.ffa_placement_points.items())
+    )
+    ratios_tuple = "(" + ", ".join(f"{float(r)!r}" for r in md.ffa_flood_wave_safe_ratios) + ("," if len(md.ffa_flood_wave_safe_ratios) == 1 else "") + ")"
+    return f'''# ==============================================================================
+# PLATFORM-PROVIDED FILE — DO NOT EDIT MANUALLY
+# Default game parameter snapshot for the current arena configuration.
+# ==============================================================================
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class GameParams:
+    """Snapshot of Tank Arena default parameters.
+
+    Call `GameParams.from_round_config(config)` inside `on_round_start(map_info, config)`
+    to pick up any per-match overrides (e.g. HP, map size, self_damage, duration).
+    """
+
+    # --- Physics & Collision ---
+    dt: float = {p.dt!r}
+    cell_size: float = {p.cell_size!r}
+    tank_radius: float = {p.tank_radius!r}
+    bullet_radius: float = {p.bullet_radius!r}
+    barrel_length: float = {p.barrel_length!r}
+    pickup_radius: float = {p.pickup_radius!r}
+    forward_speed: float = {p.forward_speed!r}
+    backward_speed: float = {p.backward_speed!r}
+    turn_speed: float = {p.turn_speed!r}
+    bullet_speed: float = {p.bullet_speed!r}
+    max_ammo: int = {p.max_ammo!r}
+    fire_cooldown: float = {p.fire_cooldown!r}
+    ammo_refill_interval: float = {p.ammo_refill_interval!r}
+    bullet_lifetime: float = {p.bullet_lifetime!r}
+    bullet_max_bounces: int = {p.bullet_max_bounces!r}
+    self_damage_enabled: bool = {p.self_damage_enabled!r}
+    self_damage_grace: float = {p.self_damage_grace!r}
+    tank_max_hp: int = {p.tank_max_hp!r}
+    hit_flash_duration: float = {p.hit_flash_duration!r}
+    wall_slide_iterations: int = {p.wall_slide_iterations!r}
+    ccd_max_substeps: int = {p.ccd_max_substeps!r}
+
+    # --- Maze ---
+    map_size: str = {m.map_size!r}
+    cols: int = {m.cols!r}
+    rows: int = {m.rows!r}
+    loop_ratio: float = {m.loop_ratio!r}
+
+    # --- Power-Ups ---
+    powerups_enabled: bool = {pu.enabled!r}
+    powerup_first_spawn_delay: float = {pu.first_spawn_delay!r}
+    powerup_spawn_interval: float = {pu.spawn_interval!r}
+    powerup_max_on_map: int = {pu.max_on_map!r}
+    powerup_min_spawn_tank_distance_cells: float = {pu.min_spawn_tank_distance_cells!r}
+
+    rapid_fire_enabled: bool = {pu.rapid_fire.enabled!r}
+    rapid_fire_duration: float = {pu.rapid_fire.duration!r}
+    rapid_fire_burst_count: int = {pu.rapid_fire.burst_count!r}
+    rapid_fire_burst_interval: float = {pu.rapid_fire.burst_interval!r}
+
+    shield_enabled: bool = {pu.shield.enabled!r}
+    shield_duration: float = {pu.shield.duration!r}
+    shield_max_hits: int = {pu.shield.max_hits!r}
+
+    laser_enabled: bool = {pu.laser.enabled!r}
+    laser_duration: float = {pu.laser.duration!r}
+    laser_charges: int = {pu.laser.charges!r}
+    laser_max_length_cells: float = {pu.laser.max_length_cells!r}
+    laser_max_bounces: int = {pu.laser.max_bounces!r}
+    laser_flash_duration: float = {pu.laser.flash_duration!r}
+    laser_charge_duration: float = {pu.laser.charge_duration!r}
+
+    # --- Mode: Free-For-All ---
+    default_mode_id: str = {md.mode_id!r}
+    ffa_num_rounds: int = {md.ffa_num_rounds!r}
+    ffa_round_duration_sec: float = {md.ffa_round_duration_sec!r}
+    ffa_win_weight: float = {md.ffa_win_weight!r}
+    ffa_kill_weight: float = {md.ffa_kill_weight!r}
+    ffa_suicide_weight: float = {md.ffa_suicide_weight!r}
+    ffa_flood_window_sec: float = {md.ffa_flood_window_sec!r}
+    ffa_flood_warning_sec: float = {md.ffa_flood_warning_sec!r}
+    ffa_flood_wave_safe_ratios: tuple[float, ...] = {ratios_tuple}
+    ffa_poison_tick_interval: float = {md.ffa_poison_tick_interval!r}
+    ffa_poison_damage: int = {md.ffa_poison_damage!r}
+    ffa_sudden_death_window_sec: float = {md.ffa_sudden_death_window_sec!r}
+    ffa_sudden_death_blink_sec: float = {md.ffa_sudden_death_blink_sec!r}
+
+    # --- Mode: Deathmatch ---
+    dm_duration_sec: float = {md.dm_duration_sec!r}
+    dm_respawn_delay: float = {md.dm_respawn_delay!r}
+    dm_respawn_invuln: float = {md.dm_respawn_invuln!r}
+
+    @property
+    def bullet_hit_radius(self) -> float:
+        """Effective circle hit radius for bullet-vs-tank CCD."""
+        return self.tank_radius + self.bullet_radius
+
+    @property
+    def tank_min_separation(self) -> float:
+        """Minimum center-to-center distance between two alive tanks."""
+        return self.tank_radius * 2.0
+
+    @classmethod
+    def from_round_config(cls, config: dict[str, Any] | None) -> GameParams:
+        """Overlay live match config passed to `on_round_start(map_info, config)`."""
+        if not config:
+            return DEFAULT_PARAMS
+        base = DEFAULT_PARAMS
+        phys = config.get("physics") or {{}}
+        maze = config.get("maze") or {{}}
+        pu = config.get("powerups") or {{}}
+        rf = pu.get("rapid_fire") or {{}}
+        sh = pu.get("shield") or {{}}
+        la = pu.get("laser") or {{}}
+        md = config.get("mode") or {{}}
+        ratios = md.get("ffa_flood_wave_safe_ratios")
+        ratios_t = (
+            tuple(float(v) for v in ratios)
+            if isinstance(ratios, (list, tuple)) and ratios
+            else base.ffa_flood_wave_safe_ratios
+        )
+        return cls(
+            dt=float(phys.get("dt", base.dt)),
+            cell_size=float(phys.get("cell_size", base.cell_size)),
+            tank_radius=float(phys.get("tank_radius", base.tank_radius)),
+            bullet_radius=float(phys.get("bullet_radius", base.bullet_radius)),
+            barrel_length=float(phys.get("barrel_length", base.barrel_length)),
+            pickup_radius=float(phys.get("pickup_radius", base.pickup_radius)),
+            forward_speed=float(phys.get("forward_speed", base.forward_speed)),
+            backward_speed=float(phys.get("backward_speed", base.backward_speed)),
+            turn_speed=float(phys.get("turn_speed", base.turn_speed)),
+            bullet_speed=float(phys.get("bullet_speed", base.bullet_speed)),
+            max_ammo=int(phys.get("max_ammo", base.max_ammo)),
+            fire_cooldown=float(phys.get("fire_cooldown", base.fire_cooldown)),
+            ammo_refill_interval=float(phys.get("ammo_refill_interval", base.ammo_refill_interval)),
+            bullet_lifetime=float(phys.get("bullet_lifetime", base.bullet_lifetime)),
+            bullet_max_bounces=int(phys.get("bullet_max_bounces", base.bullet_max_bounces)),
+            self_damage_enabled=bool(phys.get("self_damage_enabled", base.self_damage_enabled)),
+            self_damage_grace=float(phys.get("self_damage_grace", base.self_damage_grace)),
+            tank_max_hp=int(phys.get("tank_max_hp", base.tank_max_hp)),
+            hit_flash_duration=float(phys.get("hit_flash_duration", base.hit_flash_duration)),
+            wall_slide_iterations=int(phys.get("wall_slide_iterations", base.wall_slide_iterations)),
+            ccd_max_substeps=int(phys.get("ccd_max_substeps", base.ccd_max_substeps)),
+            map_size=str(maze.get("map_size", base.map_size)),
+            cols=int(maze.get("cols", base.cols)),
+            rows=int(maze.get("rows", base.rows)),
+            loop_ratio=float(maze.get("loop_ratio", base.loop_ratio)),
+            powerups_enabled=bool(pu.get("enabled", base.powerups_enabled)),
+            powerup_first_spawn_delay=float(pu.get("first_spawn_delay", base.powerup_first_spawn_delay)),
+            powerup_spawn_interval=float(pu.get("spawn_interval", base.powerup_spawn_interval)),
+            powerup_max_on_map=int(pu.get("max_on_map", base.powerup_max_on_map)),
+            powerup_min_spawn_tank_distance_cells=float(
+                pu.get("min_spawn_tank_distance_cells", base.powerup_min_spawn_tank_distance_cells)
+            ),
+            rapid_fire_enabled=bool(rf.get("enabled", base.rapid_fire_enabled)),
+            rapid_fire_duration=float(rf.get("duration", base.rapid_fire_duration)),
+            rapid_fire_burst_count=int(rf.get("burst_count", base.rapid_fire_burst_count)),
+            rapid_fire_burst_interval=float(rf.get("burst_interval", base.rapid_fire_burst_interval)),
+            shield_enabled=bool(sh.get("enabled", base.shield_enabled)),
+            shield_duration=float(sh.get("duration", base.shield_duration)),
+            shield_max_hits=int(sh.get("max_hits", base.shield_max_hits)),
+            laser_enabled=bool(la.get("enabled", base.laser_enabled)),
+            laser_duration=float(la.get("duration", base.laser_duration)),
+            laser_charges=int(la.get("charges", base.laser_charges)),
+            laser_max_length_cells=float(la.get("max_length_cells", base.laser_max_length_cells)),
+            laser_max_bounces=int(la.get("max_bounces", base.laser_max_bounces)),
+            laser_flash_duration=float(la.get("flash_duration", base.laser_flash_duration)),
+            laser_charge_duration=float(la.get("charge_duration", base.laser_charge_duration)),
+            default_mode_id=str(md.get("mode_id", base.default_mode_id)),
+            ffa_num_rounds=int(md.get("ffa_num_rounds", base.ffa_num_rounds)),
+            ffa_round_duration_sec=float(md.get("ffa_round_duration_sec", base.ffa_round_duration_sec)),
+            ffa_win_weight=float(md.get("ffa_win_weight", base.ffa_win_weight)),
+            ffa_kill_weight=float(md.get("ffa_kill_weight", base.ffa_kill_weight)),
+            ffa_suicide_weight=float(md.get("ffa_suicide_weight", base.ffa_suicide_weight)),
+            ffa_flood_window_sec=float(md.get("ffa_flood_window_sec", base.ffa_flood_window_sec)),
+            ffa_flood_warning_sec=float(md.get("ffa_flood_warning_sec", base.ffa_flood_warning_sec)),
+            ffa_flood_wave_safe_ratios=ratios_t,
+            ffa_poison_tick_interval=float(md.get("ffa_poison_tick_interval", base.ffa_poison_tick_interval)),
+            ffa_poison_damage=int(md.get("ffa_poison_damage", base.ffa_poison_damage)),
+            ffa_sudden_death_window_sec=float(
+                md.get("ffa_sudden_death_window_sec", base.ffa_sudden_death_window_sec)
+            ),
+            ffa_sudden_death_blink_sec=float(
+                md.get("ffa_sudden_death_blink_sec", base.ffa_sudden_death_blink_sec)
+            ),
+            dm_duration_sec=float(md.get("dm_duration_sec", base.dm_duration_sec)),
+            dm_respawn_delay=float(md.get("dm_respawn_delay", base.dm_respawn_delay)),
+            dm_respawn_invuln=float(md.get("dm_respawn_invuln", base.dm_respawn_invuln)),
+        )
+
+
+FFA_PLACEMENT_POINTS: dict[int, float] = {{{placement_items}}}
+DEFAULT_PARAMS = GameParams()
+'''
+
+
+def _shared_py_template(name: str) -> str:
+    return f'''from __future__ import annotations
+
+"""Shared utilities for contestant '{name}' across Free-For-All and Deathmatch modes.
+
+This file is owned by the contestant. Feel free to place shared strategy helpers here.
+"""
+
+import math
+
+
+def wrap_angle(angle: float) -> float:
+    """Wrap an angle in radians to [-pi, pi)."""
+    return (angle + math.pi) % math.tau - math.pi
+'''
+
+
+def _bot_ffa_py_template(name: str) -> str:
+    class_name = _camel_prefix(name) + "FreeForAllBot"
     return f'''from __future__ import annotations
 
 import math
 from typing import Any
 
+from arena_physics import cell_center, world_to_cell
+from game_params import DEFAULT_PARAMS, GameParams
+from shared import wrap_angle
 from tank_arena_sdk import Action, BaseBot, Observation
 
 
-def _wrap_angle(angle: float) -> float:
-    return (angle + math.pi) % math.tau - math.pi
-
-
 class {class_name}(BaseBot):
-    """Starter bot for contestant '{name}'."""
+    """Free-For-All (大乱斗) bot for contestant '{name}'."""
 
     name = "{name}"
 
+    def __init__(self) -> None:
+        self.params: GameParams = DEFAULT_PARAMS
+
     def on_round_start(self, map_info: dict[str, Any], config: dict[str, Any]) -> None:
-        self._cols = int(map_info.get("cols", 7))
-        self._rows = int(map_info.get("rows", 5))
-        self._cell_size = float(map_info.get("cell_size", 100.0))
+        self.params = GameParams.from_round_config(config)
 
     def act(self, obs: Observation) -> Action:
         me = obs.self_tank
         if not me.alive:
             return Action()
 
-        cs = obs.map_info.cell_size
-        my_cell = (
-            max(0, min(obs.map_info.cols - 1, int(me.x // cs))),
-            max(0, min(obs.map_info.rows - 1, int(me.y // cs))),
-        )
+        mi = obs.map_info
+        my_cell = world_to_cell(me.x, me.y, mi.cols, mi.rows, mi.cell_size)
         danger = set(obs.hazard_cells) | set(obs.warning_cells)
         if my_cell in danger:
-            tx = (obs.safe_center[0] + 0.5) * cs
-            ty = (obs.safe_center[1] + 0.5) * cs
-            diff = _wrap_angle(math.atan2(ty - me.y, tx - me.x) - me.angle)
+            tx, ty = cell_center(obs.safe_center[0], obs.safe_center[1], mi.cell_size)
+            diff = wrap_angle(math.atan2(ty - me.y, tx - me.x) - me.angle)
             turn = 1 if diff > 0.1 else (-1 if diff < -0.1 else 0)
             return Action(move=1 if abs(diff) < 1.2 else 0, turn=turn, fire=False)  # type: ignore[arg-type]
 
@@ -56,134 +309,645 @@ class {class_name}(BaseBot):
             return Action()
 
         target = min(enemies, key=lambda t: math.hypot(t.x - me.x, t.y - me.y))
-        diff = _wrap_angle(math.atan2(target.y - me.y, target.x - me.x) - me.angle)
+        diff = wrap_angle(math.atan2(target.y - me.y, target.x - me.x) - me.angle)
         turn = 1 if diff > 0.08 else (-1 if diff < -0.08 else 0)
-        fire = abs(diff) < 0.2 and (me.ammo > 0 or me.active_weapon is not None)
+        can_fire = me.ammo > 0 or (me.active_weapon is not None and me.active_weapon.id == "laser")
+        fire = abs(diff) < 0.2 and can_fire and me.fire_cooldown <= 0.0
         move = 1 if abs(diff) < 1.1 else 0
         return Action(move=move, turn=turn, fire=fire)  # type: ignore[arg-type]
 '''
 
 
-def _sdk_spec_md(name: str) -> str:
-    return f'''# Tank Arena Bot SDK 规范（选手：`{name}`）
+def _bot_dm_py_template(name: str) -> str:
+    class_name = _camel_prefix(name) + "DeathmatchBot"
+    return f'''from __future__ import annotations
 
-## 1. 接口约定
-在当前目录的 `bot.py` 中实现 `BaseBot` 子类（保存后新开对局自动热重载）：
+import math
+from typing import Any
+
+from game_params import DEFAULT_PARAMS, GameParams
+from shared import wrap_angle
+from tank_arena_sdk import Action, BaseBot, Observation
+
+
+class {class_name}(BaseBot):
+    """Deathmatch (个人竞技) bot for contestant '{name}'."""
+
+    name = "{name}"
+
+    def __init__(self) -> None:
+        self.params: GameParams = DEFAULT_PARAMS
+
+    def on_round_start(self, map_info: dict[str, Any], config: dict[str, Any]) -> None:
+        self.params = GameParams.from_round_config(config)
+
+    def act(self, obs: Observation) -> Action:
+        me = obs.self_tank
+        if not me.alive:
+            return Action()
+
+        enemies = [
+            t for t in obs.tanks
+            if t.alive and not t.invuln and (t.team_id is None or t.team_id != me.team_id)
+        ]
+        if not enemies:
+            return Action()
+
+        target = min(enemies, key=lambda t: math.hypot(t.x - me.x, t.y - me.y))
+        diff = wrap_angle(math.atan2(target.y - me.y, target.x - me.x) - me.angle)
+        turn = 1 if diff > 0.08 else (-1 if diff < -0.08 else 0)
+        can_fire = me.ammo > 0 or (me.active_weapon is not None and me.active_weapon.id == "laser")
+        fire = abs(diff) < 0.2 and can_fire and me.fire_cooldown <= 0.0
+        move = 1 if abs(diff) < 1.1 else 0
+        return Action(move=move, turn=turn, fire=fire)  # type: ignore[arg-type]
+'''
+
+
+def _sdk_spec_md(name: str, cfg: MatchConfig) -> str:
+    p = cfg.physics
+    m = cfg.maze
+    pu = cfg.powerups
+    md = cfg.mode
+    hz = round(1.0 / p.dt) if p.dt > 0 else 60
+    score_terms = [f"{md.ffa_win_weight:g} × 胜场", f"{md.ffa_kill_weight:g} × 击杀"]
+    if md.ffa_placement_points:
+        placement_str = " / ".join(
+            f"第 {rank} 名 +{pts:g}" for rank, pts in sorted(md.ffa_placement_points.items())
+        )
+        score_terms.append(f"名次加分（{placement_str}）")
+    score_formula = " + ".join(score_terms)
+    if md.ffa_suicide_weight > 0:
+        score_formula += f" - {md.ffa_suicide_weight:g} × 自杀"
+    score_notes: list[str] = []
+    if not md.ffa_placement_points:
+        score_notes.append("无名次加分")
+    if md.ffa_suicide_weight == 0:
+        score_notes.append("无自杀扣分")
+    score_note_suffix = f"（{'，'.join(score_notes)}）" if score_notes else ""
+    ratios_str = ", ".join(f"{r:.0%}" for r in md.ffa_flood_wave_safe_ratios)
+    self_dmg_str = "开启" if p.self_damage_enabled else "关闭"
+    pu_enabled_str = "开启" if pu.enabled else "关闭"
+
+    return f'''# Tank Arena 参赛指南与开发规范（选手：`{name}`）
+
+> 本文档面向所有**人类参赛者**与 **AI 参赛者**，完整介绍 Tank Arena 的游戏规则、参赛任务、开发接口、核心物理判定、赛前可调参数范围以及本地自测工具。本文档由平台配置自动生成，请勿手动修改。
+
+---
+
+## 一、游戏介绍
+
+**Tank Arena** 是一款 2D 俯视角迷宫坦克实时对战竞技场，支持 `2 ~ 8` 名玩家（AI 或人类）在同一张随机生成的连通迷宫中以 `{hz} Hz` 固定逻辑帧进行实时对抗。坦克可在迷宫通道中移动、转向、利用墙面反射发射弹道子弹，并争夺地图上随机刷新的强力道具。
+
+### 1.1 两种正式比赛模式
+
+1. **大乱斗（`free_for_all`）——多小局存活淘汰制**
+   - 每场比赛包含多轮独立小局（每小局重新生成迷宫并分散出生），阵亡后本小局不再复活，最后存活者赢得该小局。
+   - **综合积分与排名**：
+     - 积分公式：`{score_formula}`{score_note_suffix}
+     - 排名优先级：`总积分 ↓` → `胜场 ↓` → `击杀 ↓` → `死亡 ↑`
+   - **末段缩圈与绝杀阶段**：
+     - 小局倒计时进入最后 `{md.ffa_flood_window_sec:g} s` 时，开启逐波随机连通缩圈（保留安全区比例依次为 `{ratios_str}`；每波先黄框预警 `{md.ffa_flood_warning_sec:g} s`，再转为毒雾区；停留在毒雾格内每 `{md.ffa_poison_tick_interval:g} s` 扣除 `{md.ffa_poison_damage}` HP，离开毒雾区后计时清零）。
+     - 倒计时进入最后 `{md.ffa_sudden_death_window_sec:g} s` 时若仍有 `>= 2` 名坦克存活，强制进入 `SUDDEN DEATH`：全部内墙闪烁 `{md.ffa_sudden_death_blink_sec:g} s` 后溶解为无遮挡场地；**不增加额外时长**，倒计时归零若仍未决出唯一存活者则本小局平局。
+
+2. **个人竞技（`deathmatch`）——限时无限复活混战**
+   - 单场固定时长，坦克阵亡后等待 `{md.dm_respawn_delay:g} s` 会在距离存活敌人与在飞子弹最远的安全格子复活，并获得 `{md.dm_respawn_invuln:g} s` 复活无敌保护（**开火会立即取消无敌**）。
+   - **计分与排名**：
+     - 核心指标：`净击杀 = 击杀 - 自杀`
+     - 排名优先级：`净击杀 ↓` → `死亡 ↑` → `更早达成该分数 ↑`
+
+### 1.2 随机道具系统
+地图定时刷新随机道具（总开关当前默认**{pu_enabled_str}**），分为**武器槽**（互斥，拾取新武器覆盖旧武器）与**增益槽**（可与武器共存）：
+- **速射炮 `rapid_fire`**（`weapon`，{"启用" if pu.rapid_fire.enabled else "禁用"}）：持续 `{pu.rapid_fire.duration:g} s`，消耗 1 发弹药即可连射 `{pu.rapid_fire.burst_count}` 发子弹（间隔 `{pu.rapid_fire.burst_interval:g} s`）。
+- **激光 `laser`**（`weapon`，{"启用" if pu.laser.enabled else "禁用"}）：保留 `{pu.laser.duration:g} s`，可用 `{pu.laser.charges}` 次；按开火后蓄力 `{pu.laser.charge_duration:g} s`（蓄力期间停驻并显示引导线），随后瞬发折反射穿透光束（射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射）。
+- **保护罩 `shield`**（`buff`，{"启用" if pu.shield.enabled else "禁用"}）：持续 `{pu.shield.duration:g} s`，可抵挡 `{pu.shield.max_hits}` 次子弹或激光攻击（**不抵挡毒圈伤害**）。
+
+---
+
+## 二、参赛任务说明
+
+### 2.1 你的目标
+在当前工作目录内，为选手 `{name}` 设计并实现高胜率、低自伤、高鲁棒性的坦克对战 AI：
+- 在 `bot_free_for_all.py` 中实现**大乱斗模式**专用策略（侧重生存、避毒缩圈、残局博弈、反弹安全控场与道具争夺）。
+- 在 `bot_deathmatch.py` 中实现**个人竞技模式**专用策略（侧重高频高效击杀、规避无敌目标、复活无敌期抢位、严控自杀扣分）。
+- 如两种模式存在通用模块（如自研寻路、弹道规划、状态跟踪），可放在 `shared.py` 或自行新建模块中复用。
+
+### 2.2 参赛规则与约束
+1. **严格独立工作区**：请仅在当前工作目录内阅读文件与编写代码，不要访问或依赖当前目录之外的任何文件；请勿修改平台提供的托管文件（`SDK_SPEC.md`、`game_params.py`、`arena_physics.py`、`test_local.py`、`review_matches.py`）。
+2. **严格模式入口约定**：评测系统会根据对局模式自动加载对应的模式入口文件（`free_for_all` → `bot_free_for_all.py`，`deathmatch` → `bot_deathmatch.py`），两个入口文件均须包含可实例化的 `BaseBot` 子类。
+3. **实时耗时硬限制**：`act(obs)` 每逻辑帧调用一次，单步硬超时上限为 **15 ms**。超时或抛出未捕获异常会被沙箱熔断（当帧返回空动作 `Action()`）并记入健康诊断报告。
+4. **参数自适应要求**：正式赛开局前可能调整血量、地图尺寸、单局时长、参战人数、自伤开关等参数（详见第四节）。请务必在 `on_round_start(map_info, config)` 中读取实时配置，切勿将地图尺寸、HP 或自伤假设写死在代码中。
+
+### 2.3 推荐开发与迭代闭环
+1. 阅读本文档，结合 `arena_physics.py` 与 `game_params.py` 掌握精确物理判定。
+2. 分别编写 `bot_free_for_all.py` 与 `bot_deathmatch.py`（共享逻辑可放 `shared.py`）。
+3. 使用 `test_local.py` 在不同模式、人数、地图尺寸、血量和自伤设置下开展本地全员镜像自测。
+4. 通过终端战报与 `review_matches.py` 分析死因分布、单步耗时和阵亡前关键帧，持续迭代优化。
+
+---
+
+## 三、开发指南
+
+### 3.1 当前目录结构
+```text
+./
+├── bot_free_for_all.py  # 【你来编写】大乱斗 (free_for_all) 策略入口
+├── bot_deathmatch.py    # 【你来编写】个人竞技 (deathmatch) 策略入口
+├── shared.py            # 【你来编写】双模式可复用的自定义公共模块
+├── SDK_SPEC.md          # 【平台提供】本参赛指南与规范（只读）
+├── game_params.py       # 【平台提供】默认参数快照与实时配置解析（只读）
+├── arena_physics.py     # 【平台提供】与引擎 1:1 对齐的底层物理与判定函数（只读）
+├── test_local.py        # 【平台提供】本地全员镜像自测脚本（只读）
+├── review_matches.py    # 【平台提供】本地战报复盘与棋谱分析脚本（只读）
+└── self_test_logs/      # 【自动生成】本地自测输出的结构化战报 JSON
+```
+> 提示：修改 `bot_free_for_all.py` / `bot_deathmatch.py` / `shared.py` 保存后，新开对局会自动热重载，且不同参赛者之间的本地同名模块相互隔离。
+
+### 3.2 SDK 接口约定
 
 ```python
 from tank_arena_sdk import Action, BaseBot, Observation
+from game_params import DEFAULT_PARAMS, GameParams
 ```
 
-- `on_round_start(map_info: dict, config: dict) -> None`：每小局开始时调用一次。
-- `act(obs: Observation) -> Action`：每逻辑帧（60Hz）调用，单步硬超时上限 **15 ms**；超时或异常会被隔离并记录到回放日志中。
+- `on_round_start(map_info: dict, config: dict) -> None`：每小局开始前调用一次。推荐写法：`self.params = GameParams.from_round_config(config)`。
+- `act(obs: Observation) -> Action`：每逻辑帧返回当前帧动作（只读 `obs`，不可修改）。
 
-## 2. `Action` 字段
+**`Action` 字段**
 - `move`: `-1`（后退）| `0`（停）| `1`（前进）
 - `turn`: `-1`（左转）| `0`（不转）| `1`（右转）
 - `fire`: `bool`（尝试开火）
-- `interact` / `skill`: 预留扩展字段
+- `interact` / `skill`: 预留扩展字段（默认 `False` / `0`）
 
-## 3. `Observation` 主要只读字段
+**`Observation` 主要只读字段**
 - `obs.self_tank`: `id, team_id, x, y, angle, hp, max_hp, ammo, max_ammo, fire_cooldown, alive, invuln, invuln_timer, active_weapon, buffs`
-- `obs.tanks`: 其他坦克列表（含位置、朝向、HP、武器、护盾等）
+- `obs.tanks`: 其他坦克列表（含 `id, team_id, x, y, angle, hp, max_hp, alive, invuln, active_weapon, buffs`；当 `active_weapon.charge_timer > 0` 时表示对方正在激光蓄力）
 - `obs.bullets`: 在飞子弹列表（`id, x, y, vx, vy, bounces_left, age, owner_id`）
 - `obs.powerups`: 地图待拾取道具列表（`id, item_type, slot, x, y`）
-- `obs.walls`: 当前有效墙体线段（`Sudden Death` 内墙溶解后自动更新）
-- `obs.hazard_cells` / `obs.warning_cells` / `obs.safe_center` / `obs.sudden_death`
+- `obs.walls`: 当前有效墙体线段列表（`x1, y1, x2, y2, wall_type`；`Sudden Death` 内墙溶解后会实时更新）
+- `obs.hazard_cells` / `obs.warning_cells` / `obs.safe_center` / `obs.sudden_death`: 大乱斗毒雾格列表、预警格列表、安全中心格坐标 `(col, row)`、是否已进入绝杀加时
 - `obs.match`: `mode_id, round_index, total_rounds, elapsed, time_left, scores, tick`
 - `obs.map_info`: `cols, rows, cell_size`
 
-## 4. 核心规则摘要
-- **移动**：前进 `150 px/s`，后退 `100 px/s`，转向 `3.4 rad/s`，固定步长 `1/60 s`。
-- **弹药与反弹**：弹匣 `5` 发，开火冷却 `0.2 s`，独立后台逐发自动装填 `1.2 s/发`；子弹速度 `260 px/s`，寿命 `6.0 s` 或最多反弹 `6` 次；反弹后可自伤（可在赛前开关）。
-- **道具系统**：
-  - `rapid_fire`（`weapon`）：默认 `7.0 s`，1 颗弹药连射 5 发（间隔 `0.06 s`）。
-  - `shield`（`buff`，可与武器共存）：抵挡 `3` 次子弹/激光攻击，持续 `7.0 s`，不免疫毒雾。
-  - `laser`（`weapon`）：最多保留 `7.0 s`，下次开火瞬发折反射激光（默认最长 `12` 格、最多 `5` 次折反射、穿透、首段不自伤）。
-- **大乱斗收官**：最后 `25 s` 开启 BFS 连通毒雾蔓延（预警 `2.5 s` -> 毒雾）；倒计时 `0:00.0` 时若仍有 ≥ 2 存活，强制进入不限时 `SUDDEN DEATH`（内墙闪烁 `2.0 s` 后全溶解直至仅剩 1 人）。
+### 3.3 核心物理引擎与碰撞/击杀判定机制
 
-## 5. 本地自测与复盘命令
+> 本节所述规则与当前目录中的 `arena_physics.py` **1:1 完全一致**。所有底层几何细节均可直接调用 `arena_physics.py` 校验，避免文字理解偏差。
+
+1. **坐标系与网格**
+   - 左上角 `(0, 0)`，`+x` 向右、`+y` 向下；场地像素宽高为 `(cols * cell_size, rows * cell_size)`。
+   - 朝向角 `angle ∈ [0, 2π)`：`0` 指向 `+x`，顺时针递增，单位方向向量为 `(cos(angle), sin(angle))`。
+   - 世界坐标到格子：`col = clamp(int(x // cell_size), 0, cols - 1)`，`row = clamp(int(y // cell_size), 0, rows - 1)`；格中心为 `((col + 0.5) * cell_size, (row + 0.5) * cell_size)`。
+2. **坦克碰撞体积与移动（`step_tank_kinematics`）**
+   - 坦克为半径 `tank_radius`（默认 `{p.tank_radius:g} px`）的圆；墙体为零厚度线段。
+   - 每帧先旋转 `angle = (angle + turn * turn_speed * dt) % 2π`，再沿新朝向推进，随后进行 `{p.wall_slide_iterations}` 轮碰撞松弛（支持贴墙滑动）。
+   - **坦克间刚体碰撞（不可推动）**：任意两辆存活坦克最小中心距为 `2 * tank_radius`（默认 `{p.tank_radius * 2:g} px`）；碰撞时**仅推离当前移动方，绝不推动其他坦克**（斜向擦碰可沿圆弧滑动绕行）；若被墙体与其他坦克夹在窄缝（`< 2 * tank_radius`）中松弛后仍重叠，引擎会回退本次位移（保留转向）防止穿模或穿墙；已阵亡坦克不产生碰撞体积。
+   - **激光蓄力停驻**：激光蓄力期间（`charge_timer > 0`），坦克**无法移动和转向**。
+3. **枪口出膛判定（`trace_muzzle_spawn`）**
+   - 开火时先从坦克圆心沿 `angle` 追踪 `barrel_length`（默认 `{p.barrel_length:g} px`）的连续射线（CCD）：
+     - 若炮管路径内直接命中其他存活坦克（半径 `tank_radius + bullet_radius` 且无墙遮挡），**当帧即时结算伤害**（不生成飞行子弹）；
+     - 若炮管贴墙，子弹会在炮管内镜面反射出膛并消耗 1 次 `bounces_left`——**贴墙直面开火极易立刻反弹自伤**。
+4. **子弹 CCD 与命中/自伤判定（`step_bullet_ccd`）**
+   - 每帧最多 `{p.ccd_max_substeps}` 次子步连续碰撞检测，杜绝高速穿墙。
+   - **有效命中半径** = `tank_radius + bullet_radius`（默认 `{p.tank_radius + p.bullet_radius:g} px`），且要求命中点到目标圆心连线不被墙体阻挡（防隔墙擦边）。
+   - 撞墙做镜面反射（含 T 字路口平墙遮挡过滤与法线去重，反射点沿法线微移 `1e-4 px`）；`bounces_left == 0` 再次撞墙或 `age >= bullet_lifetime` 时子弹销毁。
+   - **自伤条件（`can_bullet_hit_target`）**：仅当 `self_damage_enabled = True` 时生效；满足 `累计反弹次数 > 0` 或 `飞行时间 age >= {p.self_damage_grace:g} s` 后即可命中发射者。
+5. **激光判定（`trace_laser_beam`）**
+   - 蓄力结束后瞬发零宽度折反射射线，**有效命中半径为 `tank_radius`**（不含 `bullet_radius`），要求命中点到圆心无墙遮挡。
+   - **穿透与自伤（`can_laser_hit_target`）**：可沿路径穿透命中多个目标（单发对同一目标最多结算 1 次伤害）；**第 0 段（未反弹段）永不自伤**，反弹段（`segment_index > 0`）在开启自伤时会伤及自身。
+6. **伤害、无敌、护盾与道具拾取**
+   - 结算优先级：① 复活无敌（`invuln_timer > 0` 免疫子弹/激光，开火立即解除，**不防毒圈**）→ ② 护盾（`shield` 拦截子弹/激光并消耗 1 层，**不防毒圈**）→ ③ 扣减 HP，归 0 阵亡并清空武器与增益。
+   - 道具拾取（`is_within_pickup_radius`）：存活坦克圆心与道具中心欧氏距离 `<= pickup_radius`（默认 `{p.pickup_radius:g} px`）即拾取。
+
+### 3.4 `arena_physics.py` 1:1 引擎函数速查
+`arena_physics.py` 仅提供与物理引擎 1:1 对齐的底层函数（不含寻路、瞄准或决策逻辑），所有墙体参数均可直接传入 `obs.walls`：
+
+| 函数 | 用途 |
+|---|---|
+| `step_tank_kinematics(x, y, angle, move, turn, walls, arena_width, arena_height, dt, ..., obstacles=())` | 精确模拟坦克单步转向、移动、贴墙滑动与坦克间不推动碰撞 |
+| `resolve_circle_walls(x, y, prev_x, prev_y, radius, walls, arena_width, arena_height, passes=3, obstacles=())` | 底层圆-墙体与圆-静态障碍坦克碰撞松弛求解（含夹角防穿模） |
+| `trace_muzzle_spawn(tank_x, tank_y, angle, barrel_length, bullet_speed, max_bounces, walls, targets=(), bullet_radius=4.0, max_substeps=8)` | 精确模拟开火时的枪口出膛 CCD、贴墙反弹与近身瞬发命中 |
+| `step_bullet_ccd(x, y, vx, vy, bounces_left, walls, dt, targets=(), bullet_radius=4.0, max_substeps=8, target_filter=None)` | 精确模拟子弹在 `dt` 内的连续碰撞、多段反射与命中检测 |
+| `trace_laser_beam(origin_x, origin_y, angle, walls, targets=(), max_length=1200.0, max_bounces=5)` | 精确模拟激光折反射路径与穿透命中列表 |
+| `can_bullet_hit_target(target_id, owner_id, bounces_made, age, self_damage_enabled, self_damage_grace)` | 精确判断子弹是否满足命中/自伤条件 |
+| `can_laser_hit_target(target_id, shooter_id, segment_index, self_damage_enabled)` | 精确判断激光段是否满足命中/自伤条件 |
+| `is_within_pickup_radius(tank_x, tank_y, pickup_x, pickup_y, pickup_radius)` | 精确判断道具拾取距离 |
+| `world_to_cell(x, y, cols, rows, cell_size)` / `cell_center(col, row, cell_size)` | 精确的世界坐标与迷宫格坐标转换 |
+| `closest_point_on_segment` / `segment_intersection` / `segment_circle_intersection` | 底层线段与圆求交几何基元 |
+
+---
+
+## 四、游戏参数：当前默认值与赛前可调节范围
+
+### 4.1 赛前可调节参数及范围
+正式对局开赛前，裁判/赛制可能对下表参数进行调整。**请务必通过 `GameParams.from_round_config(config)` 和 `obs` 动态读取实时值**：
+
+| 参数 | 配置字段路径 | 当前默认值 | 可调节范围 / 常见预设 |
+|---|---|---|---|
+| **游戏模式** | `mode.mode_id` | `{md.mode_id}` | `free_for_all`（大乱斗） / `deathmatch`（个人竞技） |
+| **参战玩家数** | `len(participants)` | — | `2 ~ 8` 人（含 AI 与人类） |
+| **地图尺寸** | `maze.map_size` (`cols × rows`) | `{m.map_size}` (`{m.cols}×{m.rows}`) | `small` (`7×5`) / `medium` (`10×7`) / `large` (`13×9`)；自定义支持 `cols >= 3, rows >= 3` |
+| **坦克最大血量** | `physics.tank_max_hp` | `{p.tank_max_hp}` HP | `1 ~ 10` HP（`1` 为一击必杀；常见预设 `1 / 2 / 3 / 5`） |
+| **反弹自伤开关** | `physics.self_damage_enabled` | `{p.self_damage_enabled}`（{self_dmg_str}） | `True`（开启） / `False`（关闭） |
+| **大乱斗小局数** | `mode.ffa_num_rounds` | `{md.ffa_num_rounds}` 局 | `1 ~ 600` 局（常见预设 `3 / 5 / 10 / 15`） |
+| **大乱斗单局时长** | `mode.ffa_round_duration_sec` | `{md.ffa_round_duration_sec:g} s` | `5 ~ 600 s`（界面可调 `10 ~ 600 s`；常见预设 `45 / 60 / 90 / 120 s`） |
+| **个人竞技总时长** | `mode.dm_duration_sec` | `{md.dm_duration_sec:g} s` | `5 ~ 3600 s`（界面可调 `15 ~ 3600 s`；常见预设 `60 / 120 / 180 / 300 / 600 s`） |
+| **随机道具总开关** | `powerups.enabled` | `{pu.enabled}`（{pu_enabled_str}） | `True`（开启） / `False`（关闭） |
+
+### 4.2 当前赛季默认物理、道具与模式参数快照
+以下数值已同步写入当前目录的 `game_params.py`（`DEFAULT_PARAMS`）：
+- **移动与步长**：前进 `{p.forward_speed:g} px/s`，后退 `{p.backward_speed:g} px/s`，转向 `{p.turn_speed:g} rad/s`，步长 `1/{hz} s`。
+- **尺寸与碰撞**：`cell_size = {p.cell_size:g} px`，`tank_radius = {p.tank_radius:g} px`，`bullet_radius = {p.bullet_radius:g} px`，`barrel_length = {p.barrel_length:g} px`，`pickup_radius = {p.pickup_radius:g} px`。
+- **弹药与子弹**：弹匣 `{p.max_ammo}` 发，开火冷却 `{p.fire_cooldown:g} s`，后台逐发自动装填 `{p.ammo_refill_interval:g} s/发`；弹速 `{p.bullet_speed:g} px/s`，寿命 `{p.bullet_lifetime:g} s`，最大反弹 `{p.bullet_max_bounces}` 次；出膛自伤保护 `{p.self_damage_grace:g} s`。
+- **迷宫环路比例**：`loop_ratio = {m.loop_ratio:g}`（范围 `0.0 ~ 1.0`）。
+- **道具刷新**：首次刷新 `{pu.first_spawn_delay:g} s`，刷新间隔 `{pu.spawn_interval:g} s`，场上上限 `{pu.max_on_map}` 个，刷新点距存活坦克最小 `{pu.min_spawn_tank_distance_cells:g}` 格。
+  - `rapid_fire`：持续 `{pu.rapid_fire.duration:g} s`，连射 `{pu.rapid_fire.burst_count}` 发，间隔 `{pu.rapid_fire.burst_interval:g} s`。
+  - `shield`：持续 `{pu.shield.duration:g} s`，抵挡 `{pu.shield.max_hits}` 次。
+  - `laser`：保留 `{pu.laser.duration:g} s`，次数 `{pu.laser.charges}`，蓄力 `{pu.laser.charge_duration:g} s`，射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射。
+- **大乱斗缩圈与绝杀**：最后 `{md.ffa_flood_window_sec:g} s` 缩圈，安全区波次比例 `{ratios_str}`，预警 `{md.ffa_flood_warning_sec:g} s`，毒伤间隔 `{md.ffa_poison_tick_interval:g} s` / 每次 `{md.ffa_poison_damage}` HP；最后 `{md.ffa_sudden_death_window_sec:g} s` 强制进入 `SUDDEN DEATH`（内墙闪烁 `{md.ffa_sudden_death_blink_sec:g} s` 后溶解，不增加额外时长）。
+- **个人竞技复活**：复活延迟 `{md.dm_respawn_delay:g} s`，复活无敌 `{md.dm_respawn_invuln:g} s`。
+
+---
+
+## 五、本地自测与复盘工具
+
+当前目录内置了两个实用脚本 `test_local.py` 与 `review_matches.py`，支持丰富的自定义参数。**强烈建议先运行 `--help` 查看全部可用参数说明**：
+
 ```bash
-# 与公开基线 Bot 跑本地测试局并保存录像
-python test_local.py --rounds 3 --mode free_for_all
+# 查看完整参数帮助
+uv run python test_local.py --help
+uv run python review_matches.py --help
+```
 
-# 列出历史参赛记录
-python review_matches.py --list
+### 常用自测命令（`test_local.py`）
+默认将全部席位实例化为你当前的参赛程序（全员镜像对战），并输出排行榜、死因统计、步耗时与阵亡前关键帧，同时将完整战报 JSON 保存至 `./self_test_logs/`：
 
-# 查看最近一场比赛深度复盘（对阵矩阵、死因诊断、阵亡前 2s 关键帧）
-python review_matches.py --latest
+```bash
+# 1. 快速跑 1 小局默认大乱斗镜像自测（4 人）
+uv run python test_local.py
 
-# 查看指定小局 0.5s 时间线棋谱
-python review_matches.py --latest --round 1 --timeline
+# 2. 自定义大乱斗参数（人数、局数、时长、地图尺寸、血量、关闭自伤）
+uv run python test_local.py --mode free_for_all --players 6 --rounds 2 --duration 45 --map-size medium --hp 2 --no-self-damage
+
+# 3. 个人竞技自定义行列数模拟，并打印 0.5s 战局棋谱
+uv run python test_local.py --mode deathmatch --players 4 --duration 60 --cols 9 --rows 6 --timeline
+```
+
+### 常用复盘命令（`review_matches.py`）
+```bash
+# 列出历史自测与比赛记录
+uv run python review_matches.py --list
+
+# 查看最近一场深度复盘（排名、对阵矩阵、死因诊断、耗时健康度、阵亡前 2s 关键帧）
+uv run python review_matches.py --latest
+
+# 查看指定小局的 0.5s 文本战局棋谱
+uv run python review_matches.py --latest --round 1 --timeline
 ```
 '''
 
 
-def _test_local_py_template(name: str) -> str:
+def _test_local_py_template(name: str, cfg: MatchConfig) -> str:
     return f'''#!/usr/bin/env python3
+# ==============================================================================
+# PLATFORM-PROVIDED FILE — DO NOT EDIT MANUALLY
+# Self-play simulation harness for contestant '{name}'.
+# Run `uv run python test_local.py --help` for full usage details.
+# ==============================================================================
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+import json
 from pathlib import Path
 import sys
+from typing import Any
 
 CONTESTANT_NAME = "{name}"
-REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTESTANT_DIR = Path(__file__).resolve().parent
+SELF_TEST_LOGS_DIR = CONTESTANT_DIR / "self_test_logs"
+REPO_ROOT = CONTESTANT_DIR.parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from tank_arena.controllers.loader import bot_filename_for_mode
 from tank_arena.core.config import ParticipantConfig, load_match_config
 from tank_arena.replay import run_headless_match
 
+PALETTE = [
+    "#dc2626",
+    "#d97706",
+    "#16a34a",
+    "#2563eb",
+    "#9333ea",
+    "#0891b2",
+    "#db2777",
+    "#4f46e5",
+]
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=f"Local baseline test for {{CONTESTANT_NAME}}")
-    parser.add_argument("--mode", choices=["free_for_all", "deathmatch"], default="free_for_all")
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--duration", type=float, default=30.0)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--no-save", action="store_true", help="Do not write replay JSON")
-    args = parser.parse_args()
 
-    config = load_match_config(
-        {{
-            "mode": {{
-                "mode_id": args.mode,
-                "ffa_num_rounds": args.rounds,
-                "ffa_round_duration_sec": args.duration,
-                "dm_duration_sec": args.duration,
-            }},
-            "participants": [
-                ParticipantConfig(id=CONTESTANT_NAME, name=CONTESTANT_NAME, role="bot", color="#dc2626", bot_id=CONTESTANT_NAME).model_dump(),
-                ParticipantConfig(id="baseline_random", name="baseline_random", role="bot", color="#16a34a", bot_id="baseline_random").model_dump(),
-                ParticipantConfig(id="baseline_greedy", name="baseline_greedy", role="bot", color="#2563eb", bot_id="baseline_greedy").model_dump(),
-                ParticipantConfig(id="baseline_bounce", name="baseline_bounce", role="bot", color="#9333ea", bot_id="baseline_bounce").model_dump(),
-            ],
-        }},
-        repo_root=REPO_ROOT,
+def _print_report(
+    replay_data: dict[str, Any],
+    *,
+    mode_id: str,
+    bot_entry: Path,
+    verbose: bool,
+    timeline: bool,
+) -> None:
+    cfg = replay_data.get("config", {{}})
+    maze = cfg.get("maze", {{}})
+    phys = cfg.get("physics", {{}})
+    pu = cfg.get("powerups", {{}})
+    rounds = replay_data.get("rounds", [])
+    standings = replay_data.get("final_standings", [])
+    bot_errors = replay_data.get("bot_errors", {{}})
+
+    print(f"=== Self-Test Report: {{replay_data.get('match_id')}} ===")
+    print(
+        f"Mode: {{mode_id}} | Entry: {{bot_entry.name}} | "
+        f"Map: {{maze.get('cols')}}x{{maze.get('rows')}} ({{maze.get('map_size')}}) | "
+        f"Players: {{len(replay_data.get('participants', []))}} | Rounds: {{len(rounds)}} | "
+        f"HP: {{phys.get('tank_max_hp')}} | SelfDmg: {{phys.get('self_damage_enabled')}} | "
+        f"PowerUps: {{pu.get('enabled')}} | Seed: {{replay_data.get('seed')}}"
     )
 
+    print("\\n[Standings]")
+    for rank, row in enumerate(standings, start=1):
+        extra = f" net={{row['net_kills']:<4}}" if "net_kills" in row else ""
+        print(
+            f"  #{{rank}} {{row.get('id', row.get('name')):<18}} "
+            f"score={{row.get('score', 0):<6}}{{extra}} "
+            f"W={{row.get('wins', 0)}} K={{row.get('kills', 0)}} "
+            f"D={{row.get('deaths', 0)}} S={{row.get('suicides', 0)}}"
+        )
+
+    death_causes: Counter[str] = Counter()
+    powerup_picks: Counter[str] = Counter()
+    all_deaths: list[dict[str, Any]] = []
+
+    print("\\n[Rounds Summary]")
+    for rnd in rounds:
+        r_deaths = rnd.get("deaths", [])
+        r_events = rnd.get("events", [])
+        for d in r_deaths:
+            cause = str(d.get("cause", "unknown"))
+            death_causes[cause] += 1
+            all_deaths.append(d)
+        for ev in r_events:
+            if ev.get("type") == "powerup_picked":
+                powerup_picks[str(ev.get("item_type", "unknown"))] += 1
+        sd_flags = []
+        if rnd.get("sudden_death"):
+            sd_flags.append("SUDDEN_DEATH")
+        if rnd.get("walls_dissolved"):
+            sd_flags.append("WALLS_DISSOLVED")
+        flag_str = f" [{{', '.join(sd_flags)}}]" if sd_flags else ""
+        print(
+            f"  Round {{rnd.get('round')}}: winner={{rnd.get('winner_id') or 'DRAW'}} | "
+            f"duration={{rnd.get('duration_sec')}}s | kills/deaths={{len(r_deaths)}}{{flag_str}}"
+        )
+
+    print("\\n[Combat & Death Causes]")
+    if not death_causes:
+        print("  (no deaths recorded)")
+    else:
+        for cause, cnt in death_causes.most_common():
+            print(f"  - {{cause}}: {{cnt}}")
+    if powerup_picks:
+        picks_str = ", ".join(f"{{k}}={{v}}" for k, v in powerup_picks.most_common())
+        print(f"  Power-ups picked: {{picks_str}}")
+
+    print("\\n[Bot Runtime Health & Latency]")
+    for pid, stats in bot_errors.items():
+        print(
+            f"  {{pid:<18}} steps={{stats.get('step_count', 0):<6}} "
+            f"avg={{stats.get('avg_ms', 0.0):>5.2f}}ms max={{stats.get('max_ms', 0.0):>5.2f}}ms "
+            f"timeouts={{stats.get('timeout_count', 0)}} errors={{stats.get('error_count', 0)}}"
+        )
+        for item in stats.get("errors", [])[:3]:
+            print(
+                f"    ! R{{item.get('round')}} T{{item.get('tick')}} "
+                f"[{{item.get('kind')}}]: {{item.get('message')}}"
+            )
+
+    if all_deaths:
+        limit = len(all_deaths) if verbose else min(3, len(all_deaths))
+        print(f"\\n[Pre-Death 2.0s Keyframes (showing {{limit}}/{{len(all_deaths)}})]")
+        for sample in all_deaths[:limit]:
+            vid = sample.get("victim_id")
+            print(
+                f"  R{{sample.get('round')}} @ t={{sample.get('elapsed')}}s | "
+                f"victim={{vid}} killer={{sample.get('killer_id')}} cause={{sample.get('cause')}}"
+            )
+            for kf in sample.get("pre_death_keyframes", []):
+                v_snap = next((t for t in kf.get("tanks", []) if t.get("id") == vid), None)
+                if v_snap:
+                    print(
+                        f"    t={{kf['elapsed']:>5.2f}}s pos=({{v_snap['x']:>5.1f}},{{v_snap['y']:>5.1f}}) "
+                        f"ang={{v_snap['angle']:>4.2f}} hp={{v_snap['hp']}} ammo={{v_snap['ammo']}} "
+                        f"bullets={{len(kf.get('bullets', []))}}"
+                    )
+
+    if timeline:
+        for rnd in rounds:
+            print(
+                f"\\n[Timeline Round {{rnd.get('round')}} "
+                f"(winner={{rnd.get('winner_id') or 'DRAW'}}, {{rnd.get('duration_sec')}}s)]"
+            )
+            for kf in rnd.get("keyframes", []):
+                parts = []
+                for t in kf.get("tanks", []):
+                    st = f"hp={{t['hp']}},a={{t['ammo']}}" if t.get("alive") else "DEAD"
+                    parts.append(f"{{t['id']}}({{t['x']:.0f}},{{t['y']:.0f}},{{st}})")
+                sd = " [SUDDEN]" if kf.get("sudden_death") else ""
+                print(
+                    f"  t={{kf['elapsed']:>5.2f}}s{{sd}} | bullets={{kf.get('bullet_count', 0)}} | "
+                    + " ; ".join(parts)
+                )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            f"本地自测模拟脚本（选手：{{CONTESTANT_NAME}}）。\\n"
+            "默认将全部席位实例化为你当前目录下的对应模式程序（全员镜像对战），\\n"
+            "模拟结束后输出排行榜、死因分布、耗时统计与阵亡前关键帧，并将完整战报写入 ./self_test_logs/。"
+        ),
+        epilog=(
+            "常用示例:\\n"
+            "  uv run python test_local.py\\n"
+            "  uv run python test_local.py --mode free_for_all --players 6 --rounds 2 --duration 45 --map-size medium --hp 2 --no-self-damage\\n"
+            "  uv run python test_local.py --mode deathmatch --players 4 --duration 60 --cols 9 --rows 6 --timeline\\n"
+            "  uv run python test_local.py --mode free_for_all --players 4 --verbose --output ./my_run.json"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["free_for_all", "deathmatch"],
+        default="{cfg.mode.mode_id}",
+        help="比赛模式：free_for_all（大乱斗）或 deathmatch（个人竞技），默认：{cfg.mode.mode_id}",
+    )
+    parser.add_argument(
+        "--players",
+        type=int,
+        default=4,
+        help="参战总人数（范围 2~8，默认 4）。未指定 --opponents 时全员均为当前参赛程序。",
+    )
+    parser.add_argument(
+        "--opponents",
+        type=str,
+        default=None,
+        help="可选：以逗号分隔的对手 ID（如 baseline_greedy,baseline_bounce）；不传则全员镜像自测。",
+    )
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=1,
+        help="大乱斗小局数（范围 1~600，默认 1，适合快速单局自测）",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        help="对局时长（秒）：大乱斗为单局时长（5~600），个人竞技为总时长（5~3600）；默认使用当前赛季配置",
+    )
+    parser.add_argument(
+        "--map-size",
+        choices=["small", "medium", "large"],
+        default=None,
+        help="预设地图尺寸：small(7x5) / medium(10x7) / large(13x9)",
+    )
+    parser.add_argument("--cols", type=int, default=None, help="自定义迷宫列数（>=3，可覆盖 --map-size）")
+    parser.add_argument("--rows", type=int, default=None, help="自定义迷宫行数（>=3，可覆盖 --map-size）")
+    parser.add_argument("--hp", type=int, default=None, help="坦克最大血量（1~10）")
+    parser.add_argument(
+        "--self-damage",
+        dest="self_damage",
+        action="store_true",
+        default=None,
+        help="开启反弹子弹与折返激光自伤",
+    )
+    parser.add_argument(
+        "--no-self-damage",
+        dest="self_damage",
+        action="store_false",
+        help="关闭反弹自伤",
+    )
+    parser.add_argument(
+        "--powerups",
+        dest="powerups",
+        action="store_true",
+        default=None,
+        help="开启随机道具刷新",
+    )
+    parser.add_argument(
+        "--no-powerups",
+        dest="powerups",
+        action="store_false",
+        help="关闭随机道具刷新",
+    )
+    parser.add_argument("--seed", type=int, default=42, help="随机种子（默认 42，用于复现同一地图对比策略）")
+    parser.add_argument("--config", type=str, default=None, help="可选：自定义配置文件路径")
+    parser.add_argument("--timeline", action="store_true", help="输出每 0.5s 采样的文本战局棋谱")
+    parser.add_argument("--verbose", action="store_true", help="展开全部阵亡记录的阵亡前 2.0s 关键帧")
+    parser.add_argument("--output", type=str, default=None, help="自定义本地战报 JSON 输出路径")
+    parser.add_argument("--no-log", action="store_true", help="不写入本地 JSON 战报文件")
+    parser.add_argument(
+        "--save-replay",
+        action="store_true",
+        help="额外保存一份完整录像供可视化回放器查看",
+    )
+    args = parser.parse_args()
+
+    if args.opponents:
+        opp_ids = [b.strip() for b in args.opponents.split(",") if b.strip()]
+        bot_ids = [CONTESTANT_NAME, *opp_ids]
+    else:
+        if not (2 <= args.players <= 8):
+            print("Error: --players must be between 2 and 8.", file=sys.stderr)
+            return 2
+        bot_ids = [CONTESTANT_NAME] * args.players
+
+    if len(bot_ids) < 2:
+        print("Error: At least 2 participants are required.", file=sys.stderr)
+        return 2
+
+    participants = [
+        ParticipantConfig(
+            id=f"{{bid}}_{{idx + 1}}" if bot_ids.count(bid) > 1 else bid,
+            name=f"{{bid}}#{{idx + 1}}" if bot_ids.count(bid) > 1 else bid,
+            role="bot",
+            color=PALETTE[idx % len(PALETTE)],
+            bot_id=bid,
+        ).model_dump()
+        for idx, bid in enumerate(bot_ids)
+    ]
+
+    overrides: dict[str, Any] = {{"participants": participants}}
+    phys_ov: dict[str, Any] = {{}}
+    if args.hp is not None:
+        phys_ov["tank_max_hp"] = args.hp
+    if args.self_damage is not None:
+        phys_ov["self_damage_enabled"] = args.self_damage
+    if phys_ov:
+        overrides["physics"] = phys_ov
+
+    maze_ov: dict[str, Any] = {{}}
+    if args.map_size is not None:
+        maze_ov["map_size"] = args.map_size
+    if args.cols is not None:
+        maze_ov["cols"] = args.cols
+    if args.rows is not None:
+        maze_ov["rows"] = args.rows
+    if maze_ov:
+        overrides["maze"] = maze_ov
+
+    if args.powerups is not None:
+        overrides["powerups"] = {{"enabled": args.powerups}}
+
+    mode_ov: dict[str, Any] = {{"mode_id": args.mode}}
+    if args.mode == "free_for_all" and args.rounds is not None:
+        mode_ov["ffa_num_rounds"] = args.rounds
+    if args.duration is not None:
+        if args.mode == "free_for_all":
+            mode_ov["ffa_round_duration_sec"] = args.duration
+        else:
+            mode_ov["dm_duration_sec"] = args.duration
+    overrides["mode"] = mode_ov
+
+    config = load_match_config(overrides, repo_root=REPO_ROOT, config_path=args.config)
     result = run_headless_match(
         config=config,
         seed=args.seed,
         repo_root=REPO_ROOT,
-        save_replay=not args.no_save,
+        save_replay=args.save_replay,
     )
 
-    print(f"=== Local Test Complete: {{result['match_id']}} ({{args.mode}}, {{result['rounds_played']}} rounds) ===")
-    for rank, row in enumerate(result["standings"], start=1):
-        print(
-            f"  #{{rank}} {{row['name']:<18}} score={{row.get('score', 0):<6}} "
-            f"W={{row.get('wins', 0)}} K={{row.get('kills', 0)}} D={{row.get('deaths', 0)}} S={{row.get('suicides', 0)}}"
-        )
-    my_err = result["bot_errors"].get(CONTESTANT_NAME, {{}})
-    print(
-        f"Bot diagnostics ({{CONTESTANT_NAME}}): "
-        f"timeouts={{my_err.get('timeout_count', 0)}}, errors={{my_err.get('error_count', 0)}}"
+    replay_data = result["replay_data"]
+    bot_entry = CONTESTANT_DIR / bot_filename_for_mode(args.mode)
+    _print_report(
+        replay_data,
+        mode_id=args.mode,
+        bot_entry=bot_entry,
+        verbose=args.verbose,
+        timeline=args.timeline,
     )
+
+    if not args.no_log:
+        if args.output:
+            log_path = Path(args.output).expanduser().resolve()
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            SELF_TEST_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            log_path = SELF_TEST_LOGS_DIR / f"{{result['match_id']}}.json"
+        log_path.write_text(
+            json.dumps(replay_data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        print(f"\\nSelf-test report saved: {{log_path}}")
+
     if result["replay_path"]:
-        print(f"Replay saved: {{result['replay_path']}}")
+        print(f"Global replay saved: {{result['replay_path']}}")
     return 0
 
 
@@ -194,72 +958,95 @@ if __name__ == "__main__":
 
 def _review_matches_py_template(name: str) -> str:
     return f'''#!/usr/bin/env python3
+# ==============================================================================
+# PLATFORM-PROVIDED FILE — DO NOT EDIT MANUALLY
+# Match review & diagnostics tool for contestant '{name}'.
+# Run `uv run python review_matches.py --help` for full usage details.
+# ==============================================================================
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
 import json
 from pathlib import Path
 from typing import Any
 
 CONTESTANT_NAME = "{name}"
-REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTESTANT_DIR = Path(__file__).resolve().parent
+SELF_TEST_LOGS_DIR = CONTESTANT_DIR / "self_test_logs"
+REPO_ROOT = CONTESTANT_DIR.parents[1]
 REPLAYS_DIR = REPO_ROOT / "replays"
 
 
-def _load_my_replays() -> list[tuple[Path, dict[str, Any]]]:
-    if not REPLAYS_DIR.is_dir():
-        return []
-    matches: list[tuple[Path, dict[str, Any]]] = []
-    for path in sorted(REPLAYS_DIR.glob("*.replay.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+def _my_participant_ids(data: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for p in data.get("participants", []):
+        if p.get("bot_id") == CONTESTANT_NAME or p.get("id") == CONTESTANT_NAME:
+            ids.append(str(p["id"]))
+    return ids
+
+
+def _load_my_matches(source: str) -> list[tuple[str, Path, dict[str, Any]]]:
+    candidates: list[tuple[str, Path]] = []
+    if source in ("all", "self_test") and SELF_TEST_LOGS_DIR.is_dir():
+        for p in SELF_TEST_LOGS_DIR.glob("*.json"):
+            candidates.append(("self_test", p))
+    if source in ("all", "replays") and REPLAYS_DIR.is_dir():
+        for p in REPLAYS_DIR.glob("*.replay.json"):
+            candidates.append(("replay", p))
+
+    candidates.sort(key=lambda item: item[1].stat().st_mtime, reverse=True)
+    matches: list[tuple[str, Path, dict[str, Any]]] = []
+    for tag, path in candidates:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        participants = data.get("participants", [])
-        if any(p.get("bot_id") == CONTESTANT_NAME or p.get("id") == CONTESTANT_NAME or p.get("name") == CONTESTANT_NAME for p in participants):
-            matches.append((path, data))
+        if _my_participant_ids(data):
+            matches.append((tag, path, data))
     return matches
 
 
-def _find_my_id(data: dict[str, Any]) -> str:
-    for p in data.get("participants", []):
-        if p.get("bot_id") == CONTESTANT_NAME or p.get("id") == CONTESTANT_NAME or p.get("name") == CONTESTANT_NAME:
-            return str(p["id"])
-    return CONTESTANT_NAME
-
-
-def _print_list(matches: list[tuple[Path, dict[str, Any]]]) -> None:
+def _print_list(matches: list[tuple[str, Path, dict[str, Any]]]) -> None:
     if not matches:
-        print(f"No replays found for contestant '{{CONTESTANT_NAME}}' in {{REPLAYS_DIR}}")
+        print(f"No matches found for contestant '{{CONTESTANT_NAME}}'.")
         return
     print(f"=== Matches for {{CONTESTANT_NAME}} ({{len(matches)}} total) ===")
-    for _, data in matches:
-        my_id = _find_my_id(data)
+    for tag, _, data in matches:
+        my_ids = set(_my_participant_ids(data))
         standings = data.get("final_standings", [])
-        rank = next((i + 1 for i, s in enumerate(standings) if s.get("id") == my_id), "-")
-        me = next((s for s in standings if s.get("id") == my_id), {{}})
-        err = data.get("bot_errors", {{}}).get(my_id, {{}})
+        best_rank = next((i + 1 for i, s in enumerate(standings) if s.get("id") in my_ids), "-")
+        my_rows = [s for s in standings if s.get("id") in my_ids]
+        tot_w = sum(int(r.get("wins", 0)) for r in my_rows)
+        tot_k = sum(int(r.get("kills", 0)) for r in my_rows)
+        tot_d = sum(int(r.get("deaths", 0)) for r in my_rows)
+        tot_s = sum(int(r.get("suicides", 0)) for r in my_rows)
+        bot_err = data.get("bot_errors", {{}})
+        timeouts = sum(int(bot_err.get(pid, {{}}).get("timeout_count", 0)) for pid in my_ids)
+        errs = sum(int(bot_err.get(pid, {{}}).get("error_count", 0)) for pid in my_ids)
         print(
-            f"  {{data.get('match_id')}} | mode={{data.get('mode_id')}} | rounds={{len(data.get('rounds', []))}} | "
-            f"rank=#{{rank}} score={{me.get('score', 0)}} W={{me.get('wins', 0)}} K={{me.get('kills', 0)}} "
-            f"D={{me.get('deaths', 0)}} S={{me.get('suicides', 0)}} "
-            f"timeouts={{err.get('timeout_count', 0)}} errs={{err.get('error_count', 0)}}"
+            f"  [{{tag:<9}}] {{data.get('match_id')}} | mode={{data.get('mode_id')}} | "
+            f"seats={{len(my_ids)}} | rounds={{len(data.get('rounds', []))}} | "
+            f"best=#{{best_rank}} W={{tot_w}} K={{tot_k}} D={{tot_d}} S={{tot_s}} "
+            f"timeouts={{timeouts}} errs={{errs}}"
         )
 
 
 def _print_match_report(data: dict[str, Any]) -> None:
-    my_id = _find_my_id(data)
-    print(f"=== Match Review: {{data.get('match_id')}} (mode={{data.get('mode_id')}}, rounds={{len(data.get('rounds', []))}}) ===")
+    my_ids = set(_my_participant_ids(data))
+    print(
+        f"=== Match Review: {{data.get('match_id')}} "
+        f"(mode={{data.get('mode_id')}}, rounds={{len(data.get('rounds', []))}}) ==="
+    )
     print("\\n[Standings]")
     for idx, row in enumerate(data.get("final_standings", []), start=1):
-        marker = " <-- YOU" if row.get("id") == my_id else ""
+        marker = " <-- YOU" if row.get("id") in my_ids else ""
         print(
-            f"  #{{idx}} {{row.get('name', row.get('id')):<16}} score={{row.get('score', 0):<6}} "
-            f"W={{row.get('wins', 0)}} K={{row.get('kills', 0)}} D={{row.get('deaths', 0)}} S={{row.get('suicides', 0)}}{{marker}}"
+            f"  #{{idx}} {{row.get('id', row.get('name')):<18}} score={{row.get('score', 0):<6}} "
+            f"W={{row.get('wins', 0)}} K={{row.get('kills', 0)}} "
+            f"D={{row.get('deaths', 0)}} S={{row.get('suicides', 0)}}{{marker}}"
         )
 
-    # Matchup matrix & death diagnosis
     kills_vs: Counter[str] = Counter()
     deaths_by: Counter[str] = Counter()
     death_causes: Counter[str] = Counter()
@@ -267,11 +1054,11 @@ def _print_match_report(data: dict[str, Any]) -> None:
 
     for rnd in data.get("rounds", []):
         for d in rnd.get("deaths", []):
-            vid = d.get("victim_id")
+            vid = str(d.get("victim_id", ""))
             kid = d.get("killer_id")
-            if kid == my_id and vid != my_id:
-                kills_vs[str(vid)] += 1
-            if vid == my_id:
+            if kid in my_ids and vid != kid:
+                kills_vs[vid] += 1
+            if vid in my_ids:
                 cause = str(d.get("cause", "unknown"))
                 if d.get("sudden_death") and cause not in ("poison", "self_ricochet"):
                     cause = f"{{cause}} (sudden_death)"
@@ -279,13 +1066,13 @@ def _print_match_report(data: dict[str, Any]) -> None:
                 deaths_by[str(kid or "environment")] += 1
                 my_deaths.append(d)
 
-    print("\\n[Matchup Matrix (Kills / Deaths vs Opponents)]")
+    print("\\n[Matchup Matrix]")
     opponents = sorted(set(kills_vs.keys()) | set(deaths_by.keys()))
     if not opponents:
         print("  (no combat exchanges recorded)")
     else:
         for opp in opponents:
-            print(f"  vs {{opp:<16}}: kills={{kills_vs[opp]}}, deaths={{deaths_by[opp]}}")
+            print(f"  vs {{opp:<18}}: kills={{kills_vs[opp]}}, deaths={{deaths_by[opp]}}")
 
     print("\\n[Death Diagnosis]")
     if not death_causes:
@@ -294,20 +1081,30 @@ def _print_match_report(data: dict[str, Any]) -> None:
         for cause, cnt in death_causes.most_common():
             print(f"  - {{cause}}: {{cnt}}")
 
-    err = data.get("bot_errors", {{}}).get(my_id, {{}})
-    print(f"\\n[Bot Health] timeouts={{err.get('timeout_count', 0)}}, errors={{err.get('error_count', 0)}}")
-    for item in err.get("errors", [])[:5]:
-        print(f"  ! R{{item.get('round')}} T{{item.get('tick')}} [{{item.get('kind')}}]: {{item.get('message')}}")
+    print("\\n[Bot Health]")
+    bot_errors = data.get("bot_errors", {{}})
+    for pid in sorted(my_ids):
+        err = bot_errors.get(pid, {{}})
+        print(
+            f"  {{pid:<18}} avg={{err.get('avg_ms', 0.0):>5.2f}}ms max={{err.get('max_ms', 0.0):>5.2f}}ms "
+            f"timeouts={{err.get('timeout_count', 0)}} errors={{err.get('error_count', 0)}}"
+        )
+        for item in err.get("errors", [])[:5]:
+            print(
+                f"    ! R{{item.get('round')}} T{{item.get('tick')}} "
+                f"[{{item.get('kind')}}]: {{item.get('message')}}"
+            )
 
     if my_deaths:
         print("\\n[Pre-Death 2.0s Keyframes (up to 3 sample deaths)]")
         for sample in my_deaths[:3]:
+            vid = sample.get("victim_id")
             print(
                 f"  Death R{{sample.get('round')}} @ t={{sample.get('elapsed')}}s "
-                f"by={{sample.get('killer_id')}} cause={{sample.get('cause')}}"
+                f"victim={{vid}} by={{sample.get('killer_id')}} cause={{sample.get('cause')}}"
             )
             for kf in sample.get("pre_death_keyframes", []):
-                me_snap = next((t for t in kf.get("tanks", []) if t.get("id") == my_id), None)
+                me_snap = next((t for t in kf.get("tanks", []) if t.get("id") == vid), None)
                 if me_snap:
                     print(
                         f"    t={{kf['elapsed']:>5.2f}}s pos=({{me_snap['x']:>5.1f}},{{me_snap['y']:>5.1f}}) "
@@ -322,38 +1119,63 @@ def _print_timeline(data: dict[str, Any], round_num: int) -> None:
     if target is None:
         print(f"Round {{round_num}} not found (available: 1..{{len(rounds)}})")
         return
-    print(f"=== Timeline: {{data.get('match_id')}} Round {{round_num}} (winner={{target.get('winner_id')}}, duration={{target.get('duration_sec')}}s) ===")
+    print(
+        f"=== Timeline: {{data.get('match_id')}} Round {{round_num}} "
+        f"(winner={{target.get('winner_id')}}, duration={{target.get('duration_sec')}}s) ==="
+    )
     for kf in target.get("keyframes", []):
         tank_parts = []
         for t in kf.get("tanks", []):
             state = f"hp={{t['hp']}},a={{t['ammo']}}" if t.get("alive") else "DEAD"
             tank_parts.append(f"{{t['id']}}({{t['x']:.0f}},{{t['y']:.0f}},{{state}})")
         sd_tag = " [SUDDEN]" if kf.get("sudden_death") else ""
-        print(f"  t={{kf['elapsed']:>5.2f}}s{{sd_tag}} | bullets={{kf.get('bullet_count', 0)}} | " + " ; ".join(tank_parts))
+        print(
+            f"  t={{kf['elapsed']:>5.2f}}s{{sd_tag}} | bullets={{kf.get('bullet_count', 0)}} | "
+            + " ; ".join(tank_parts)
+        )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=f"Review historical matches for {{CONTESTANT_NAME}}")
-    parser.add_argument("--list", action="store_true", help="List recent matches")
-    parser.add_argument("--latest", action="store_true", help="Review latest match")
-    parser.add_argument("--match", type=str, default=None, help="Review specific match_id")
-    parser.add_argument("--round", type=int, default=None, help="Round index for timeline view")
-    parser.add_argument("--timeline", action="store_true", help="Show 0.5s text timeline for --round")
+    parser = argparse.ArgumentParser(
+        description=(
+            f"战报复盘与诊断工具（选手：{{CONTESTANT_NAME}}）。\\n"
+            "读取本地自测记录与已保存的对局回放，输出排行榜、对阵矩阵、死因分布、步耗时与阵亡前关键帧。"
+        ),
+        epilog=(
+            "常用示例:\\n"
+            "  uv run python review_matches.py --list\\n"
+            "  uv run python review_matches.py --latest\\n"
+            "  uv run python review_matches.py --latest --round 1 --timeline\\n"
+            "  uv run python review_matches.py --source self_test --match <match_id>"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--source",
+        choices=["all", "self_test", "replays"],
+        default="all",
+        help="筛选战报来源：all（全部，默认）/ self_test（仅本地自测）/ replays（仅已存录像）",
+    )
+    parser.add_argument("--list", action="store_true", help="列出历史自测与比赛记录")
+    parser.add_argument("--latest", action="store_true", help="查看最近一场完整复盘报告")
+    parser.add_argument("--match", type=str, default=None, help="按 match_id 查看指定场次复盘")
+    parser.add_argument("--round", type=int, default=None, help="指定小局编号（配合 --timeline 使用，默认 1）")
+    parser.add_argument("--timeline", action="store_true", help="输出指定小局的 0.5s 文本战局棋谱")
     args = parser.parse_args()
 
-    matches = _load_my_replays()
+    matches = _load_my_matches(args.source)
     if args.list or (not args.latest and not args.match):
         _print_list(matches)
         return 0
 
     selected: dict[str, Any] | None = None
     if args.match:
-        selected = next((d for _, d in matches if d.get("match_id") == args.match), None)
+        selected = next((d for _, _, d in matches if d.get("match_id") == args.match), None)
     elif matches:
-        selected = matches[0][1]
+        selected = matches[0][2]
 
     if selected is None:
-        print(f"No matching replay found for contestant '{{CONTESTANT_NAME}}'.")
+        print(f"No matching report found for contestant '{{CONTESTANT_NAME}}'.")
         return 1
 
     if args.timeline:
@@ -368,7 +1190,26 @@ if __name__ == "__main__":
 '''
 
 
-def init_contestant(name: str, repo_root: Path, force: bool = False) -> Path:
+def _write_managed_files(target_dir: Path, name: str, cfg: MatchConfig, *, dry_run: bool = False) -> list[str]:
+    rendered: dict[str, str] = {
+        "SDK_SPEC.md": _sdk_spec_md(name, cfg),
+        "game_params.py": _game_params_py_template(cfg),
+        "arena_physics.py": _arena_physics_py_content(),
+        "test_local.py": _test_local_py_template(name, cfg),
+        "review_matches.py": _review_matches_py_template(name),
+    }
+    if not dry_run:
+        for filename, content in rendered.items():
+            (target_dir / filename).write_text(content, encoding="utf-8")
+    return list(rendered.keys())
+
+
+def init_contestant(
+    name: str,
+    repo_root: Path,
+    force: bool = False,
+    config_path: Path | str | None = None,
+) -> Path:
     if not VALID_NAME_RE.match(name):
         raise ValueError(
             f"Invalid contestant name {name!r}: must match ^[A-Za-z0-9][A-Za-z0-9_-]{{0,47}}$"
@@ -377,9 +1218,72 @@ def init_contestant(name: str, repo_root: Path, force: bool = False) -> Path:
     if target_dir.exists() and not force:
         raise FileExistsError(f"Contestant directory already exists: {target_dir}")
 
+    cfg = load_match_config(repo_root=repo_root, config_path=config_path)
     target_dir.mkdir(parents=True, exist_ok=True)
-    (target_dir / "bot.py").write_text(_bot_py_template(name), encoding="utf-8")
-    (target_dir / "SDK_SPEC.md").write_text(_sdk_spec_md(name), encoding="utf-8")
-    (target_dir / "test_local.py").write_text(_test_local_py_template(name), encoding="utf-8")
-    (target_dir / "review_matches.py").write_text(_review_matches_py_template(name), encoding="utf-8")
+
+    # Contestant-owned starter strategy files
+    (target_dir / bot_filename_for_mode("free_for_all")).write_text(
+        _bot_ffa_py_template(name), encoding="utf-8"
+    )
+    (target_dir / bot_filename_for_mode("deathmatch")).write_text(
+        _bot_dm_py_template(name), encoding="utf-8"
+    )
+    (target_dir / "shared.py").write_text(_shared_py_template(name), encoding="utf-8")
+
+    # Platform-managed synced files
+    _write_managed_files(target_dir, name, cfg, dry_run=False)
     return target_dir
+
+
+def sync_contestants(
+    repo_root: Path,
+    *,
+    names: list[str] | None = None,
+    config_path: Path | str | None = None,
+    dry_run: bool = False,
+) -> list[dict[str, Any]]:
+    """Sync platform-managed files for contestants from latest game_config.toml.
+
+    Never modifies contestant-owned strategy files (bot_free_for_all.py,
+    bot_deathmatch.py, shared.py) or self_test_logs/.
+    """
+    contestants_dir = repo_root / "contestants"
+    if not contestants_dir.is_dir():
+        return []
+
+    cfg = load_match_config(repo_root=repo_root, config_path=config_path)
+
+    targets: list[Path] = []
+    if names:
+        for raw_name in names:
+            clean = raw_name.strip()
+            if not clean:
+                continue
+            cand = contestants_dir / clean
+            if not cand.is_dir():
+                raise FileNotFoundError(f"Contestant directory not found: {cand}")
+            targets.append(cand)
+    else:
+        for entry in sorted(contestants_dir.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir() or entry.name.startswith(".") or entry.name.startswith("__"):
+                continue
+            targets.append(entry)
+
+    results: list[dict[str, Any]] = []
+    for target_dir in targets:
+        updated = _write_managed_files(target_dir, target_dir.name, cfg, dry_run=dry_run)
+        missing_modes = [
+            bot_filename_for_mode(m)
+            for m in CONTESTANT_REQUIRED_MODES
+            if not (target_dir / bot_filename_for_mode(m)).is_file()
+        ]
+        results.append(
+            {
+                "name": target_dir.name,
+                "path": str(target_dir),
+                "updated_files": updated,
+                "missing_mode_files": missing_modes,
+                "dry_run": dry_run,
+            }
+        )
+    return results

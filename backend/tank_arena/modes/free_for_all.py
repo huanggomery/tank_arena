@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 class FreeForAllMode(BaseGameMode):
     mode_id = "free_for_all"
     display_name = "Free-For-All"
-    description = "多小局存活制，综合积分排名，末段随机连通缩圈与强制加时破壁"
+    description = "多小局存活制，综合积分排名，末段随机连通缩圈，最后阶段强制破壁绝杀"
 
     def __init__(self) -> None:
         self._elim_counter: int = 0
@@ -28,7 +28,6 @@ class FreeForAllMode(BaseGameMode):
         self._generated_waves: list[
             tuple[float, float, list[tuple[int, int]], tuple[int, int]]
         ] = []
-        self._sudden_death_elapsed: float = 0.0
         self._round_finalized: bool = False
 
     def scoreboard_schema(self) -> list[ScoreboardColumn]:
@@ -56,7 +55,6 @@ class FreeForAllMode(BaseGameMode):
         world.hazard_cells = []
         world.warning_cells = []
         self._elim_counter = 0
-        self._sudden_death_elapsed = 0.0
         self._round_finalized = False
 
         for tid in world.tanks:
@@ -173,7 +171,7 @@ class FreeForAllMode(BaseGameMode):
             world.warning_cells = []
             return
 
-        flood_elapsed = window if world.sudden_death else max(0.0, window - world.time_left)
+        flood_elapsed = max(0.0, window - world.time_left)
         total_waves = len(self._wave_targets)
         if total_waves <= 0:
             world.hazard_cells = []
@@ -181,7 +179,9 @@ class FreeForAllMode(BaseGameMode):
             return
 
         warn_sec = mc.ffa_flood_warning_sec
-        usable_span = max(0.1, window - warn_sec)
+        sd_window = mc.ffa_sudden_death_window_sec
+        flood_span = max(0.1, window - sd_window) if window > sd_window else max(0.1, window)
+        usable_span = max(0.1, flood_span - warn_sec)
         wave_step = usable_span / total_waves
 
         while len(self._generated_waves) < total_waves:
@@ -242,13 +242,11 @@ class FreeForAllMode(BaseGameMode):
         if alive_count < 2:
             return
 
-        # Forced Sudden Death when countdown reaches 0:00.0 with >= 2 survivors
-        if not world.sudden_death and world.time_left <= 0.0:
+        # Forced Sudden Death during the final ffa_sudden_death_window_sec (no extra overtime)
+        if not world.sudden_death and world.time_left <= config.mode.ffa_sudden_death_window_sec:
             world.sudden_death = True
-            world.time_left = 0.0
             world.wall_blink = True
             world.wall_blink_timer = config.mode.ffa_sudden_death_blink_sec
-            self._sudden_death_elapsed = 0.0
             engine.emit_event("sudden_death_started", tick=world.tick)
             if world.wall_blink_timer <= 0.0 and not world.walls_dissolved:
                 world.walls = [w for w in world.walls if not w.is_inner]
@@ -258,7 +256,6 @@ class FreeForAllMode(BaseGameMode):
             return
 
         if world.sudden_death:
-            self._sudden_death_elapsed += dt
             if world.wall_blink and not world.walls_dissolved:
                 world.wall_blink_timer = max(0.0, world.wall_blink_timer - dt)
                 if world.wall_blink_timer <= 0.0:
@@ -277,11 +274,7 @@ class FreeForAllMode(BaseGameMode):
             return (True, alive[0].id)
         if len(alive) == 0:
             return (True, None)
-        if (
-            world.sudden_death
-            and config.mode.ffa_sudden_death_max_sec > 0.0
-            and self._sudden_death_elapsed >= config.mode.ffa_sudden_death_max_sec
-        ):
+        if world.time_left <= 0.0:
             return (True, None)
         return (False, None)
 

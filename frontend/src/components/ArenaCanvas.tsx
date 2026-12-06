@@ -14,6 +14,7 @@ import {
   isOuterBoundaryWall,
   worldToCanvas,
 } from '../utils/canvasMath';
+import { getReadableAccentColor, isLightColor } from '../utils/color';
 import { MiniTankIcon } from './MiniTankIcon';
 
 interface ArenaCanvasProps {
@@ -28,16 +29,105 @@ interface ArenaCanvasProps {
   isReplay?: boolean;
 }
 
-const EXPLOSION_DIRS = [
-  { angle: 0.15, speed: 0.44, isSquare: true },
-  { angle: 0.92, speed: 0.34, isSquare: false },
-  { angle: 1.72, speed: 0.46, isSquare: true },
-  { angle: 2.48, speed: 0.32, isSquare: false },
-  { angle: 3.28, speed: 0.43, isSquare: true },
-  { angle: 4.08, speed: 0.36, isSquare: false },
-  { angle: 4.86, speed: 0.45, isSquare: true },
-  { angle: 5.64, speed: 0.33, isSquare: false },
+interface ActiveHitFx {
+  startedAt: number;
+  durationMs: number;
+  prevHp: number;
+  sparks: Array<{ angle: number; speed: number; len: number }>;
+}
+
+interface ExplosionGeom {
+  shards: Array<{
+    angle: number;
+    speed: number;
+    spin: number;
+    w: number;
+    h: number;
+    isTread: boolean;
+  }>;
+  sparks: Array<{
+    angle: number;
+    speed: number;
+    len: number;
+    warm: boolean;
+  }>;
+}
+
+const EXPLOSION_PLUMES = [
+  { dx: 0, dy: 0, r: 0.24, delay: 0.0 },
+  { dx: -0.14, dy: -0.09, r: 0.17, delay: 0.03 },
+  { dx: 0.15, dy: -0.07, r: 0.16, delay: 0.04 },
+  { dx: -0.11, dy: 0.13, r: 0.16, delay: 0.05 },
+  { dx: 0.13, dy: 0.12, r: 0.18, delay: 0.02 },
+  { dx: 0.02, dy: -0.15, r: 0.14, delay: 0.06 },
 ] as const;
+
+function hashStringSeed(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+function buildExplosionGeom(id: string): ExplosionGeom {
+  let s = hashStringSeed(id);
+  const rnd = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const shards: ExplosionGeom['shards'] = [];
+  for (let i = 0; i < 8; i++) {
+    const base = (i / 8) * Math.PI * 2 + (rnd() - 0.5) * 0.45;
+    shards.push({
+      angle: base,
+      speed: 0.46 + rnd() * 0.4,
+      spin: (rnd() - 0.5) * 9,
+      w: 0.055 + rnd() * 0.042,
+      h: 0.03 + rnd() * 0.026,
+      isTread: i % 3 === 0,
+    });
+  }
+  const sparks: ExplosionGeom['sparks'] = [];
+  for (let i = 0; i < 12; i++) {
+    const base = (i / 12) * Math.PI * 2 + (rnd() - 0.5) * 0.3;
+    sparks.push({
+      angle: base,
+      speed: 0.62 + rnd() * 0.5,
+      len: 0.08 + rnd() * 0.075,
+      warm: i % 2 === 0,
+    });
+  }
+  return { shards, sparks };
+}
+
+function buildHitSparks(seed: number): ActiveHitFx['sparks'] {
+  let s = seed >>> 0;
+  const rnd = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const out: ActiveHitFx['sparks'] = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2 + (rnd() - 0.5) * 0.55;
+    out.push({
+      angle,
+      speed: 0.28 + rnd() * 0.22,
+      len: 0.06 + rnd() * 0.045,
+    });
+  }
+  return out;
+}
+
+function isRedOrOrangeColor(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return r >= 180 && g <= 145 && b <= 90;
+}
 
 export function ArenaCanvas({
   modeId,
@@ -52,7 +142,49 @@ export function ArenaCanvas({
 }: ArenaCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitFxRef = useRef<Map<string, ActiveHitFx>>(new Map());
+  const prevTankStateRef = useRef<Map<string, { hp: number; flashing: boolean }>>(new Map());
+  const lastFrameMetaRef = useRef<{ round: number; tick: number }>({ round: -1, tick: -1 });
+  const explosionGeomCacheRef = useRef<Map<string, ExplosionGeom>>(new Map());
   const [roundProgress, setRoundProgress] = useState(100);
+
+  // Track newly damaged tanks (works seamlessly in both live matches and replay playback)
+  useEffect(() => {
+    if (!stateData) {
+      hitFxRef.current.clear();
+      prevTankStateRef.current.clear();
+      lastFrameMetaRef.current = { round: -1, tick: -1 };
+      return;
+    }
+    const prevMeta = lastFrameMetaRef.current;
+    const resetTracking =
+      prevMeta.round !== stateData.round || stateData.tick < prevMeta.tick;
+    lastFrameMetaRef.current = { round: stateData.round, tick: stateData.tick };
+
+    if (resetTracking) {
+      hitFxRef.current.clear();
+      prevTankStateRef.current.clear();
+    }
+
+    const nowMs = performance.now();
+    for (const t of stateData.tanks) {
+      const flashing = (t.hit_flash_timer ?? 0) > 0;
+      const prev = prevTankStateRef.current.get(t.id);
+      if (t.alive && prev) {
+        const hpDropped = t.hp < prev.hp;
+        const flashStarted = flashing && !prev.flashing;
+        if (hpDropped || flashStarted) {
+          hitFxRef.current.set(t.id, {
+            startedAt: nowMs,
+            durationMs: 320,
+            prevHp: hpDropped ? prev.hp : Math.min(t.max_hp, t.hp + 1),
+            sparks: buildHitSparks(hashStringSeed(`${t.id}_${stateData.tick}`)),
+          });
+        }
+      }
+      prevTankStateRef.current.set(t.id, { hp: t.hp, flashing });
+    }
+  }, [stateData]);
 
   const showRoundWinner = Boolean(
     !isReplay && modeId === 'free_for_all' && stateData?.round_over && !stateData?.match_over,
@@ -447,6 +579,7 @@ export function ArenaCanvas({
       }
 
       // 7. Tanks
+      let hasActiveAnim = false;
       if (stateData) {
         const bodyL = cell * 0.3;
         const bodyW = cell * 0.24;
@@ -454,10 +587,12 @@ export function ArenaCanvas({
           if (!t.alive) continue;
           const [px, py] = worldToCanvas(t.x, t.y, layout);
 
+          const readableColor = getReadableAccentColor(t.color);
+
           // Invulnerability ring
           if (t.invuln || (t.invuln_timer ?? 0) > 0) {
             ctx.save();
-            ctx.strokeStyle = t.color;
+            ctx.strokeStyle = readableColor;
             ctx.globalAlpha = 0.55;
             ctx.lineWidth = 1.6;
             ctx.setLineDash([4, 4]);
@@ -522,13 +657,66 @@ export function ArenaCanvas({
           }
 
           // Beautified chunky rounded tank sprite (treads + hull + barrel + turret + shadow)
-          const isFlashing = (t.hit_flash_timer ?? 0) > 0;
-          const fillColor = isFlashing ? '#ffffff' : t.color;
-          const strokeColor =
-            t.active_weapon?.id === 'rapid_fire' ? '#ea580c' : '#1f2937';
+          const hitFx = hitFxRef.current.get(t.id);
+          const hitAgeSec = hitFx ? (nowMs - hitFx.startedAt) / 1000 : 99;
+          const hitActive = hitFx !== undefined && hitAgeSec >= 0 && hitAgeSec * 1000 < hitFx.durationMs;
+          if (hitActive) {
+            hasActiveAnim = true;
+          } else if (hitFx && hitAgeSec * 1000 >= hitFx.durationMs) {
+            hitFxRef.current.delete(t.id);
+          }
+
+          const serverFlashing = (t.hit_flash_timer ?? 0) > 0;
+          const inFlashWindow = (hitActive && hitAgeSec < 0.2) || serverFlashing;
+          const lightTank = isLightColor(t.color);
+
+          let jx = 0;
+          let jy = 0;
+          if (hitActive && hitAgeSec < 0.16) {
+            const decay = 1 - hitAgeSec / 0.16;
+            const amp = Math.max(2.0, cell * 0.03) * decay;
+            jx = Math.sin(hitAgeSec * 95) * amp;
+            jy = Math.cos(hitAgeSec * 115) * amp * 0.7;
+          }
+
+          let fillColor = t.color;
+          let redOverlayAlpha = 0;
+          let strokeColor = t.active_weapon?.id === 'rapid_fire' ? '#ea580c' : '#1f2937';
+          let hullLineWidth = t.active_weapon?.id === 'rapid_fire' ? 2.2 : 1.6;
+
+          if (inFlashWindow) {
+            const p = hitActive ? Math.min(1, hitAgeSec / 0.2) : 0.2;
+            if (lightTank) {
+              // Light tanks (e.g. white): vivid crimson-red flash + deep red outline
+              const alpha = p < 0.45 ? 0.85 : 0.85 * (1 - (p - 0.45) / 0.55);
+              fillColor = p < 0.5 ? '#fca5a5' : t.color;
+              redOverlayAlpha = alpha * 0.72;
+              strokeColor = '#dc2626';
+              hullLineWidth = 2.2;
+            } else {
+              // Colored & red tanks: sharp pure-white flash + dark/red high-contrast outline
+              fillColor = p < 0.6 ? '#ffffff' : t.color;
+              redOverlayAlpha = p >= 0.6 ? (1 - (p - 0.6) / 0.4) * 0.25 : 0;
+              strokeColor = p < 0.6 ? '#18181b' : '#dc2626';
+              hullLineWidth = 2.1;
+            }
+          }
+
+          // Expanding crimson impact ring on hit
+          if (hitActive && hitAgeSec < 0.28) {
+            const rt = hitAgeSec / 0.28;
+            const ease = 1 - (1 - rt) * (1 - rt);
+            ctx.save();
+            ctx.strokeStyle = `rgba(239, 68, 68, ${(0.82 * (1 - rt)).toFixed(2)})`;
+            ctx.lineWidth = Math.max(1.2, 3.0 * (1 - rt));
+            ctx.beginPath();
+            ctx.arc(px, py, cell * (0.16 + 0.2 * ease), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
 
           ctx.save();
-          ctx.translate(px, py);
+          ctx.translate(px + jx, py + jy);
           ctx.rotate(t.angle);
 
           const hl = bodyL * 0.54;
@@ -554,7 +742,7 @@ export function ArenaCanvas({
           const ihw = hw * 0.72;
           ctx.fillStyle = fillColor;
           ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = t.active_weapon?.id === 'rapid_fire' ? 2.2 : 1.6;
+          ctx.lineWidth = hullLineWidth;
           ctx.beginPath();
           ctx.roundRect(-hl * 0.9, -ihw, hl * 1.8, ihw * 2, 4);
           ctx.fill();
@@ -572,7 +760,7 @@ export function ArenaCanvas({
           // Long clean cannon barrel
           ctx.fillStyle = fillColor;
           ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = Math.max(1.5, hullLineWidth * 0.9);
           ctx.beginPath();
           ctx.roundRect(bodyL * 0.08, -bodyW * 0.13, bodyL * 0.6, bodyW * 0.26, 2);
           ctx.fill();
@@ -591,7 +779,38 @@ export function ArenaCanvas({
           ctx.beginPath();
           ctx.arc(0, 0, tr * 0.62, -Math.PI * 0.75, -Math.PI * 0.15);
           ctx.stroke();
+
+          if (redOverlayAlpha > 0) {
+            ctx.fillStyle = `rgba(239, 68, 68, ${redOverlayAlpha.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.roundRect(-hl * 0.9, -ihw, hl * 1.8, ihw * 2, 4);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(0, 0, tr, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.restore();
+
+          // Short impact sparks on hit
+          if (hitActive && hitFx && hitAgeSec < 0.24) {
+            const st = hitAgeSec / 0.24;
+            const ease = 1 - (1 - st) * (1 - st);
+            ctx.save();
+            ctx.lineCap = 'round';
+            for (const sp of hitFx.sparks) {
+              const dist = cell * (0.12 + sp.speed * ease);
+              const len = Math.max(3, cell * sp.len * (1 - st * 0.7));
+              const sx = px + Math.cos(sp.angle) * dist;
+              const sy = py + Math.sin(sp.angle) * dist;
+              ctx.strokeStyle = `rgba(239, 68, 68, ${(0.95 * (1 - st)).toFixed(2)})`;
+              ctx.lineWidth = 1.9;
+              ctx.beginPath();
+              ctx.moveTo(sx, sy);
+              ctx.lineTo(sx + Math.cos(sp.angle) * len, sy + Math.sin(sp.angle) * len);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
 
           // Segmented micro HP bar when max_hp > 1
           let labelOffsetY = bodyL * 0.78;
@@ -603,11 +822,27 @@ export function ArenaCanvas({
             const segW = (barW - gap * (segs - 1)) / segs;
             const bx = px - barW / 2;
             const by = py - bodyL * 0.88;
+            const curFilled = Math.ceil((t.hp / t.max_hp) * segs);
+            const prevFilled = hitActive && hitFx
+              ? Math.ceil((hitFx.prevHp / t.max_hp) * segs)
+              : curFilled;
+            const redOrOrange = isRedOrOrangeColor(t.color);
+
             for (let i = 0; i < segs; i++) {
-              const filled = i < Math.ceil((t.hp / t.max_hp) * segs);
-              ctx.fillStyle = filled ? t.color : '#e4e4e7';
-              ctx.strokeStyle = '#52525b';
-              ctx.lineWidth = 0.6;
+              const filled = i < curFilled;
+              const justLost = hitActive && i >= curFilled && i < prevFilled;
+              if (justLost) {
+                const fade = Math.max(0, 1 - hitAgeSec / 0.32);
+                ctx.fillStyle = redOrOrange
+                  ? `rgba(254, 240, 138, ${(0.98 * fade).toFixed(2)})`
+                  : `rgba(239, 68, 68, ${(0.95 * fade).toFixed(2)})`;
+                ctx.strokeStyle = '#dc2626';
+                ctx.lineWidth = 1.0;
+              } else {
+                ctx.fillStyle = filled ? readableColor : '#e4e4e7';
+                ctx.strokeStyle = '#52525b';
+                ctx.lineWidth = 0.6;
+              }
               ctx.fillRect(bx + i * (segW + gap), by, segW, barH);
               ctx.strokeRect(bx + i * (segW + gap), by, segW, barH);
             }
@@ -618,69 +853,174 @@ export function ArenaCanvas({
           ctx.save();
           ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillStyle = t.color;
+          ctx.fillStyle = readableColor;
           ctx.fillText(t.name, px, py - labelOffsetY);
           ctx.restore();
         }
       }
 
-      // 8. Restrained Minimalist Explosion Effects (shockwave ring + brief core flash + 8 small particles)
-      let hasActiveAnim = false;
+      // 8. Layered Vector Destruction Explosion Effects
+      const activeExIds = new Set<string>();
       for (const ex of explosions) {
-        const age = nowMs - ex.startedAt;
-        if (age < 0 || age >= ex.durationMs) continue;
+        const ageMs = nowMs - ex.startedAt;
+        if (ageMs < 0 || ageMs >= ex.durationMs) continue;
         hasActiveAnim = true;
-        const t = age / ex.durationMs; // 0..1
-        const easeOut = 1 - (1 - t) * (1 - t);
-        const fade = Math.max(0, 1 - t);
-        const [exX, exY] = worldToCanvas(ex.x, ex.y, layout);
+        activeExIds.add(ex.id);
 
-        // Expanding crisp shockwave ring
-        ctx.save();
-        ctx.strokeStyle = ex.color;
-        ctx.globalAlpha = fade * 0.72;
-        ctx.lineWidth = Math.max(1.2, 2.8 * (1 - t * 0.7));
-        ctx.beginPath();
-        ctx.arc(exX, exY, cell * (0.14 + 0.36 * easeOut), 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Brief warm core flash during first 35%
-        if (t < 0.35) {
-          const flashT = 1 - t / 0.35;
-          ctx.fillStyle = '#fb923c';
-          ctx.globalAlpha = flashT * 0.75;
-          ctx.beginPath();
-          ctx.arc(exX, exY, cell * 0.17 * flashT, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = '#ffffff';
-          ctx.globalAlpha = flashT * 0.9;
-          ctx.beginPath();
-          ctx.arc(exX, exY, cell * 0.08 * flashT, 0, Math.PI * 2);
-          ctx.fill();
+        let geom = explosionGeomCacheRef.current.get(ex.id);
+        if (!geom) {
+          geom = buildExplosionGeom(ex.id);
+          explosionGeomCacheRef.current.set(ex.id, geom);
         }
 
-        // 8 small geometric debris particles
-        for (const p of EXPLOSION_DIRS) {
-          const dist = cell * p.speed * easeOut;
-          const px = exX + Math.cos(p.angle) * dist;
-          const py = exY + Math.sin(p.angle) * dist;
-          const pSize = Math.max(1.8, cell * 0.042 * (1 - t * 0.55));
-          ctx.globalAlpha = fade * 0.85;
-          ctx.fillStyle = p.isSquare ? ex.color : '#27272a';
-          if (p.isSquare) {
+        const [exX, exY] = worldToCanvas(ex.x, ex.y, layout);
+        const blastDurMs = Math.min(780, ex.durationMs);
+        const t = Math.min(1, ageMs / blastDurMs);
+        const totalFrac = ageMs / ex.durationMs;
+        const exAccent = getReadableAccentColor(ex.color);
+
+        // 8.1 Ground scorch mark (lingers gently until explosion expires)
+        const scorchAlpha = totalFrac < 0.6
+          ? 0.24
+          : 0.24 * Math.max(0, 1 - (totalFrac - 0.6) / 0.4);
+        ctx.save();
+        ctx.fillStyle = `rgba(39, 39, 42, ${scorchAlpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(exX, exY, cell * 0.21, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(24, 24, 27, ${(scorchAlpha * 0.8).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(exX, exY, cell * 0.11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        if (ageMs < blastDurMs) {
+          const easeOut = 1 - Math.pow(1 - t, 3);
+          const easeQuad = 1 - (1 - t) * (1 - t);
+
+          // 8.2 Dual crisp shockwave rings (fiery orange inner + faction-readable outer)
+          if (t < 0.75) {
+            const st = t / 0.75;
             ctx.save();
-            ctx.translate(px, py);
-            ctx.rotate(p.angle + t * 2.5);
-            ctx.fillRect(-pSize / 2, -pSize / 2, pSize, pSize);
-            ctx.restore();
-          } else {
+            ctx.strokeStyle = `rgba(249, 115, 22, ${(0.85 * (1 - st)).toFixed(2)})`;
+            ctx.lineWidth = Math.max(1.2, 4.0 * (1 - st));
             ctx.beginPath();
-            ctx.arc(px, py, pSize * 0.55, 0, Math.PI * 2);
+            ctx.arc(exX, exY, cell * (0.11 + 0.42 * (1 - Math.pow(1 - st, 3))), 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = exAccent;
+            ctx.globalAlpha = 0.55 * (1 - st);
+            ctx.lineWidth = Math.max(1.0, 2.2 * (1 - st));
+            ctx.beginPath();
+            ctx.arc(exX, exY, cell * (0.15 + 0.52 * (1 - (1 - st) * (1 - st))), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // 8.3 Multi-lobe fire -> smoke cloud plumes
+          ctx.save();
+          for (const pl of EXPLOSION_PLUMES) {
+            const lt = Math.max(0, Math.min(1, (t - pl.delay) / (1 - pl.delay)));
+            if (lt <= 0 || lt >= 1) continue;
+            const expand = 1 - Math.pow(1 - lt, 3);
+            const drift = 1 + lt * 0.55;
+            const plX = exX + pl.dx * cell * drift;
+            const plY = exY + pl.dy * cell * drift;
+            const radius =
+              cell * pl.r * (0.45 + 0.85 * expand) * (1 - Math.max(0, lt - 0.55) * 0.7);
+
+            // Outer smoke cloud
+            const smokeAlpha =
+              lt < 0.25 ? lt * 2.2 : Math.max(0, 1 - (lt - 0.25) / 0.75) * 0.55;
+            ctx.fillStyle = `rgba(63, 63, 70, ${smokeAlpha.toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(plX, plY, radius * 1.15, 0, Math.PI * 2);
             ctx.fill();
+
+            // Mid fiery orange lobe
+            if (lt < 0.62) {
+              const fireFade = 1 - lt / 0.62;
+              ctx.fillStyle = `rgba(249, 115, 22, ${(0.92 * fireFade).toFixed(2)})`;
+              ctx.beginPath();
+              ctx.arc(plX, plY, radius * (0.92 * (0.4 + 0.6 * fireFade)), 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            // Hot yellow-white core
+            if (lt < 0.38) {
+              const coreFade = 1 - lt / 0.38;
+              ctx.fillStyle = `rgba(254, 240, 138, ${(0.95 * coreFade).toFixed(2)})`;
+              ctx.beginPath();
+              ctx.arc(plX, plY, radius * 0.55 * coreFade, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+
+          // 8.4 High-speed golden/orange spark streaks
+          if (t < 0.65) {
+            const st = t / 0.65;
+            const se = 1 - Math.pow(1 - st, 2.5);
+            ctx.save();
+            ctx.lineCap = 'round';
+            for (const sp of geom.sparks) {
+              const dist = cell * sp.speed * se;
+              const len = Math.max(3, cell * sp.len * (1 - st * 0.8));
+              const sx = exX + Math.cos(sp.angle) * dist;
+              const sy = exY + Math.sin(sp.angle) * dist;
+              ctx.strokeStyle = sp.warm
+                ? `rgba(251, 146, 60, ${(0.95 * (1 - st)).toFixed(2)})`
+                : `rgba(250, 204, 21, ${(0.95 * (1 - st)).toFixed(2)})`;
+              ctx.lineWidth = Math.max(1.2, 2.3 * (1 - st * 0.5));
+              ctx.beginPath();
+              ctx.moveTo(sx, sy);
+              ctx.lineTo(sx - Math.cos(sp.angle) * len, sy - Math.sin(sp.angle) * len);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // 8.5 Spinning armored hull & tread shards (dark stroke keeps white shards crisp)
+          ctx.save();
+          const shardFade = t < 0.6 ? 1 : Math.max(0, 1 - (t - 0.6) / 0.4);
+          ctx.globalAlpha = shardFade;
+          for (const sh of geom.shards) {
+            const dist = cell * sh.speed * easeOut;
+            const sx = exX + Math.cos(sh.angle) * dist;
+            const sy = exY + Math.sin(sh.angle) * dist;
+            const scale = 1 - t * 0.35;
+            const sw = Math.max(2.5, cell * sh.w * scale);
+            const shH = Math.max(1.8, cell * sh.h * scale);
+            ctx.save();
+            ctx.translate(sx, sy);
+            ctx.rotate(sh.angle + sh.spin * easeQuad);
+            ctx.fillStyle = sh.isTread ? '#1f2937' : ex.color;
+            ctx.strokeStyle = '#1f2937';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.roundRect(-sw / 2, -shH / 2, sw, shH, 1.2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+          ctx.restore();
+
+          // 8.6 Instant bright white-hot flash (first 16%)
+          if (t < 0.16) {
+            const ft = 1 - t / 0.16;
+            ctx.save();
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.95 * ft).toFixed(2)})`;
+            ctx.beginPath();
+            ctx.arc(exX, exY, cell * 0.23 * ft, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
           }
         }
-        ctx.restore();
+      }
+      if (explosionGeomCacheRef.current.size > 24) {
+        for (const key of explosionGeomCacheRef.current.keys()) {
+          if (!activeExIds.has(key)) explosionGeomCacheRef.current.delete(key);
+        }
       }
 
       if (hasActiveAnim) {
@@ -733,7 +1073,10 @@ export function ArenaCanvas({
             >
               {entry.isSuicide ? (
                 <>
-                  <span className="font-bold" style={{ color: entry.victimColor }}>
+                  <span
+                    className="font-bold"
+                    style={{ color: getReadableAccentColor(entry.victimColor) }}
+                  >
                     {entry.victimName}
                   </span>
                   <span className="ml-1 text-zinc-400 font-mono">
@@ -742,11 +1085,17 @@ export function ArenaCanvas({
                 </>
               ) : (
                 <>
-                  <span className="font-bold" style={{ color: entry.killerColor }}>
+                  <span
+                    className="font-bold"
+                    style={{ color: getReadableAccentColor(entry.killerColor) }}
+                  >
                     {entry.killerName}
                   </span>
                   <span className="mx-1 text-zinc-400">▸</span>
-                  <span className="font-bold" style={{ color: entry.victimColor }}>
+                  <span
+                    className="font-bold"
+                    style={{ color: getReadableAccentColor(entry.victimColor) }}
+                  >
                     {entry.victimName}
                   </span>
                   {entry.causeLabel && (
@@ -777,14 +1126,14 @@ export function ArenaCanvas({
                 <div className="flex flex-col items-center gap-2.5">
                   <div
                     className="p-3 rounded-2xl border-2 bg-zinc-50"
-                    style={{ borderColor: winner.color }}
+                    style={{ borderColor: getReadableAccentColor(winner.color) }}
                   >
                     <MiniTankIcon color={winner.color} size={48} />
                   </div>
                   <div className="space-y-1">
                     <div
                       className="text-xl font-extrabold tracking-tight"
-                      style={{ color: winner.color }}
+                      style={{ color: getReadableAccentColor(winner.color) }}
                     >
                       {winner.name}
                     </div>
@@ -810,7 +1159,9 @@ export function ArenaCanvas({
                     className="h-full rounded-full"
                     style={{
                       width: `${roundProgress}%`,
-                      backgroundColor: winner ? winner.color : '#71717a',
+                      backgroundColor: winner
+                        ? getReadableAccentColor(winner.color)
+                        : '#71717a',
                     }}
                   />
                 </div>

@@ -1,5 +1,6 @@
 import type { GameModeId, ScoreboardColumn, StandingDto, TankDto } from '../types/arena';
 import { sortStandings } from '../utils/protocol';
+import { getReadableAccentColor } from '../utils/color';
 import { MiniTankIcon } from './MiniTankIcon';
 
 interface SidebarProps {
@@ -82,7 +83,9 @@ export function Sidebar({
                   <div
                     className="relative w-9 h-9 rounded-lg bg-white flex items-center justify-center shrink-0 overflow-hidden"
                     style={{
-                      boxShadow: isDead ? `inset 0 0 0 2.5px ${row.color}` : undefined,
+                      boxShadow: isDead
+                        ? `inset 0 0 0 2.5px ${getReadableAccentColor(row.color)}`
+                        : undefined,
                     }}
                   >
                     <MiniTankIcon color={row.color} size={26} />
@@ -95,8 +98,8 @@ export function Sidebar({
                         <g strokeLinecap="round">
                           <line x1="4.5" y1="4.5" x2="31.5" y2="31.5" stroke="#ffffff" strokeWidth="4.4" strokeOpacity="0.82" />
                           <line x1="31.5" y1="4.5" x2="4.5" y2="31.5" stroke="#ffffff" strokeWidth="4.4" strokeOpacity="0.82" />
-                          <line x1="4.5" y1="4.5" x2="31.5" y2="31.5" stroke={row.color} strokeWidth="2.8" />
-                          <line x1="31.5" y1="4.5" x2="4.5" y2="31.5" stroke={row.color} strokeWidth="2.8" />
+                          <line x1="4.5" y1="4.5" x2="31.5" y2="31.5" stroke={getReadableAccentColor(row.color)} strokeWidth="2.8" />
+                          <line x1="31.5" y1="4.5" x2="4.5" y2="31.5" stroke={getReadableAccentColor(row.color)} strokeWidth="2.8" />
                         </g>
                       </svg>
                     )}
