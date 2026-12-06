@@ -35,7 +35,7 @@ FEATURE_TARGETS: list[tuple[str, str]] = [
     ("F14", "deathmatch Mode"),
     ("F15", "free_for_all Mode & Scoring"),
     ("F16", "BFS Connected Poison Flood"),
-    ("F17", "Sudden Death Wall Dissolution"),
+    ("F17", "FINAL SHOWDOWN Wall Dissolution"),
     ("F18", "Deterministic SimulationCore & Replay"),
     ("F19", "Public Baseline Bots"),
     ("F20", "Bot Discovery, Hot-Reload & 15 ms Guard"),

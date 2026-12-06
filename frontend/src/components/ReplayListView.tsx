@@ -15,9 +15,9 @@ interface ReplayListViewProps {
 }
 
 const MAP_LABELS: Record<string, string> = {
-  small: '小图 7×5',
-  medium: '中图 10×7',
-  large: '大图 13×9',
+  small: '小图 10×7',
+  medium: '中图 13×9',
+  large: '大图 16×11',
 };
 
 function formatFileSize(bytes?: number): string {

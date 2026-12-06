@@ -11,9 +11,9 @@ from tank_arena.core.config import MazeConfig
 from tank_arena.core.types import WallSegment
 
 MAZE_PRESETS: dict[str, tuple[int, int]] = {
-    "small": (7, 5),
-    "medium": (10, 7),
-    "large": (13, 9),
+    "small": (10, 7),
+    "medium": (13, 9),
+    "large": (16, 11),
 }
 
 Cell = tuple[int, int]

@@ -50,7 +50,7 @@ Tank Arena 采用**确定性仿真内核与表现层解耦**的分层架构：
 ## 3. 当前已实现状态（Phase 1）
 
 - [x] 确定性 60Hz 仿真引擎、DFS 环路迷宫、Swept CCD 反弹物理、最远点出生采样
-- [x] `free_for_all`（多小局 + BFS 缩圈 + Sudden Death）与 `deathmatch`（限时无限复活）
+- [x] `free_for_all`（多小局 + BFS 缩圈 + FINAL SHOWDOWN）与 `deathmatch`（限时无限复活）
 - [x] 可插拔道具：`rapid_fire`、`shield`、`laser`
 - [x] Bot SDK、3 个内置基线 Bot、`arena-cli init-contestant` 脚手架与 `15ms` 熔断沙箱
 - [x] FastAPI + WebSocket 实时服务端、60Hz gzip 全帧录制与删除接口

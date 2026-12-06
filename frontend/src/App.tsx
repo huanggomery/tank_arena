@@ -328,14 +328,14 @@ export function App() {
             <TopBar
               modeId={activeModeId}
               mapSize={activeMapSize}
-              cols={socket.initData?.map.cols ?? 7}
-              rows={socket.initData?.map.rows ?? 5}
+              cols={socket.initData?.map.cols ?? 16}
+              rows={socket.initData?.map.rows ?? 11}
               round={socket.stateData?.round ?? 1}
               totalRounds={socket.stateData?.total_rounds ?? draft.ffaNumRounds}
               timeLeft={socket.stateData?.time_left ?? 0}
               paused={socket.stateData?.paused ?? false}
               speed={socket.stateData?.speed ?? 1}
-              suddenDeath={socket.stateData?.sudden_death ?? false}
+              finalShowdown={socket.stateData?.final_showdown ?? false}
               hasMatch={hasMatch}
               socketStatus={socket.status}
               onTogglePause={handleTogglePause}

@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from tank_arena.controllers.loader import CONTESTANT_REQUIRED_MODES, bot_filename_for_mode
-from tank_arena.core.config import MatchConfig, load_match_config
+from tank_arena.core.config import MatchConfig, MazeConfig, load_match_config
 
 VALID_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
 
@@ -134,8 +134,8 @@ class GameParams:
     ffa_flood_wave_safe_ratios: tuple[float, ...] = {ratios_tuple}
     ffa_poison_tick_interval: float = {md.ffa_poison_tick_interval!r}
     ffa_poison_damage: int = {md.ffa_poison_damage!r}
-    ffa_sudden_death_window_sec: float = {md.ffa_sudden_death_window_sec!r}
-    ffa_sudden_death_blink_sec: float = {md.ffa_sudden_death_blink_sec!r}
+    ffa_final_showdown_window_sec: float = {md.ffa_final_showdown_window_sec!r}
+    ffa_final_showdown_blink_sec: float = {md.ffa_final_showdown_blink_sec!r}
 
     # --- Mode: Deathmatch ---
     dm_duration_sec: float = {md.dm_duration_sec!r}
@@ -229,11 +229,11 @@ class GameParams:
             ffa_flood_wave_safe_ratios=ratios_t,
             ffa_poison_tick_interval=float(md.get("ffa_poison_tick_interval", base.ffa_poison_tick_interval)),
             ffa_poison_damage=int(md.get("ffa_poison_damage", base.ffa_poison_damage)),
-            ffa_sudden_death_window_sec=float(
-                md.get("ffa_sudden_death_window_sec", base.ffa_sudden_death_window_sec)
+            ffa_final_showdown_window_sec=float(
+                md.get("ffa_final_showdown_window_sec", base.ffa_final_showdown_window_sec)
             ),
-            ffa_sudden_death_blink_sec=float(
-                md.get("ffa_sudden_death_blink_sec", base.ffa_sudden_death_blink_sec)
+            ffa_final_showdown_blink_sec=float(
+                md.get("ffa_final_showdown_blink_sec", base.ffa_final_showdown_blink_sec)
             ),
             dm_duration_sec=float(md.get("dm_duration_sec", base.dm_duration_sec)),
             dm_respawn_delay=float(md.get("dm_respawn_delay", base.dm_respawn_delay)),
@@ -387,10 +387,16 @@ def _sdk_spec_md(name: str, cfg: MatchConfig) -> str:
     ratios_str = ", ".join(f"{r:.0%}" for r in md.ffa_flood_wave_safe_ratios)
     self_dmg_str = "开启" if p.self_damage_enabled else "关闭"
     pu_enabled_str = "开启" if pu.enabled else "关闭"
+    small_c, small_r = MazeConfig.MAZE_PRESETS["small"]
+    med_c, med_r = MazeConfig.MAZE_PRESETS["medium"]
+    large_c, large_r = MazeConfig.MAZE_PRESETS["large"]
+    large_w = int(large_c * p.cell_size)
+    large_h = int(large_r * p.cell_size)
+    fs_warn_at = md.ffa_final_showdown_window_sec + md.ffa_final_showdown_blink_sec
 
     return f'''# Tank Arena 参赛指南与开发规范（选手：`{name}`）
 
-> 本文档面向所有**人类参赛者**与 **AI 参赛者**，完整介绍 Tank Arena 的游戏规则、参赛任务、开发接口、核心物理判定、赛前可调参数范围以及本地自测工具。本文档由平台配置自动生成，请勿手动修改。
+> 本文档面向所有**人类参赛者**与 **AI 参赛者**，完整介绍 Tank Arena 的游戏规则、**正式比赛固定赛制配置**、参赛任务、开发接口、核心物理判定以及本地自测工具。本文档由平台配置自动生成，请勿手动修改。
 
 ---
 
@@ -401,22 +407,22 @@ def _sdk_spec_md(name: str, cfg: MatchConfig) -> str:
 ### 1.1 两种正式比赛模式
 
 1. **大乱斗（`free_for_all`）——多小局存活淘汰制**
-   - 每场比赛包含多轮独立小局（每小局重新生成迷宫并分散出生），阵亡后本小局不再复活，最后存活者赢得该小局。
+   - 正式赛固定为 **`5` 个小局**、单局时长 **`120 s`**（每小局重新生成迷宫并分散出生），阵亡后本小局不再复活，最后存活者赢得该小局。
    - **综合积分与排名**：
      - 积分公式：`{score_formula}`{score_note_suffix}
      - 排名优先级：`总积分 ↓` → `胜场 ↓` → `击杀 ↓` → `死亡 ↑`
-   - **末段缩圈与绝杀阶段**：
+   - **末段缩圈与 FINAL SHOWDOWN 最终决战**：
      - 小局倒计时进入最后 `{md.ffa_flood_window_sec:g} s` 时，开启逐波随机连通缩圈（保留安全区比例依次为 `{ratios_str}`；每波先黄框预警 `{md.ffa_flood_warning_sec:g} s`，再转为毒雾区；停留在毒雾格内每 `{md.ffa_poison_tick_interval:g} s` 扣除 `{md.ffa_poison_damage}` HP，离开毒雾区后计时清零）。
-     - 倒计时进入最后 `{md.ffa_sudden_death_window_sec:g} s` 时若仍有 `>= 2` 名坦克存活，强制进入 `SUDDEN DEATH`：全部内墙闪烁 `{md.ffa_sudden_death_blink_sec:g} s` 后溶解为无遮挡场地；**不增加额外时长**，倒计时归零若仍未决出唯一存活者则本小局平局。
+     - 倒计时剩余 `{fs_warn_at:g} s` 且仍有 `>= 2` 名坦克存活时，全部内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警；倒计时进入最后 `{md.ffa_final_showdown_window_sec:g} s` 时内墙全部溶解为无遮挡场地并正式进入 `FINAL SHOWDOWN` 最终决战；**不增加额外时长**，倒计时归零若仍未决出唯一存活者则本小局平局。
 
 2. **个人竞技（`deathmatch`）——限时无限复活混战**
-   - 单场固定时长，坦克阵亡后等待 `{md.dm_respawn_delay:g} s` 会在距离存活敌人与在飞子弹最远的安全格子复活，并获得 `{md.dm_respawn_invuln:g} s` 复活无敌保护（**开火会立即取消无敌**）。
+   - 正式赛固定总时长 **`180 s`**，坦克阵亡后等待 `{md.dm_respawn_delay:g} s` 会在距离存活敌人与在飞子弹最远的安全格子复活，并获得 `{md.dm_respawn_invuln:g} s` 复活无敌保护（**开火会立即取消无敌**）。
    - **计分与排名**：
      - 核心指标：`净击杀 = 击杀 - 自杀`
      - 排名优先级：`净击杀 ↓` → `死亡 ↑` → `更早达成该分数 ↑`
 
 ### 1.2 随机道具系统
-地图定时刷新随机道具（总开关当前默认**{pu_enabled_str}**），分为**武器槽**（互斥，拾取新武器覆盖旧武器）与**增益槽**（可与武器共存）：
+地图定时刷新随机道具（正式赛固定**开启**，当前配置默认**{pu_enabled_str}**），分为**武器槽**（互斥，拾取新武器覆盖旧武器）与**增益槽**（可与武器共存）：
 - **速射炮 `rapid_fire`**（`weapon`，{"启用" if pu.rapid_fire.enabled else "禁用"}）：持续 `{pu.rapid_fire.duration:g} s`，消耗 1 发弹药即可连射 `{pu.rapid_fire.burst_count}` 发子弹（间隔 `{pu.rapid_fire.burst_interval:g} s`）。
 - **激光 `laser`**（`weapon`，{"启用" if pu.laser.enabled else "禁用"}）：保留 `{pu.laser.duration:g} s`，可用 `{pu.laser.charges}` 次；按开火后蓄力 `{pu.laser.charge_duration:g} s`（蓄力期间停驻并显示引导线），随后瞬发折反射穿透光束（射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射）。
 - **保护罩 `shield`**（`buff`，{"启用" if pu.shield.enabled else "禁用"}）：持续 `{pu.shield.duration:g} s`，可抵挡 `{pu.shield.max_hits}` 次子弹或激光攻击（**不抵挡毒圈伤害**）。
@@ -426,21 +432,21 @@ def _sdk_spec_md(name: str, cfg: MatchConfig) -> str:
 ## 二、参赛任务说明
 
 ### 2.1 你的目标
-在当前工作目录内，为选手 `{name}` 设计并实现高胜率、低自伤、高鲁棒性的坦克对战 AI：
-- 在 `bot_free_for_all.py` 中实现**大乱斗模式**专用策略（侧重生存、避毒缩圈、残局博弈、反弹安全控场与道具争夺）。
-- 在 `bot_deathmatch.py` 中实现**个人竞技模式**专用策略（侧重高频高效击杀、规避无敌目标、复活无敌期抢位、严控自杀扣分）。
+在当前工作目录内，为选手 `{name}` 设计并实现面向正式比赛规则的高胜率、低自伤、高鲁棒性坦克对战 AI：
+- 在 `bot_free_for_all.py` 中实现**大乱斗模式**专用策略（侧重 1 HP 一击必杀下的生存、大图长距离避毒缩圈、残局博弈、反弹安全控场与道具争夺）。
+- 在 `bot_deathmatch.py` 中实现**个人竞技模式**专用策略（侧重 180 s 大图快节奏高频击杀、道具控图、规避无敌目标、复活无敌期抢位与严控自杀扣分）。
 - 如两种模式存在通用模块（如自研寻路、弹道规划、状态跟踪），可放在 `shared.py` 或自行新建模块中复用。
 
 ### 2.2 参赛规则与约束
 1. **严格独立工作区**：请仅在当前工作目录内阅读文件与编写代码，不要访问或依赖当前目录之外的任何文件；请勿修改平台提供的托管文件（`SDK_SPEC.md`、`game_params.py`、`arena_physics.py`、`test_local.py`、`review_matches.py`）。
 2. **严格模式入口约定**：评测系统会根据对局模式自动加载对应的模式入口文件（`free_for_all` → `bot_free_for_all.py`，`deathmatch` → `bot_deathmatch.py`），两个入口文件均须包含可实例化的 `BaseBot` 子类。
 3. **实时耗时硬限制**：`act(obs)` 每逻辑帧调用一次，单步硬超时上限为 **15 ms**。超时或抛出未捕获异常会被沙箱熔断（当帧返回空动作 `Action()`）并记入健康诊断报告。
-4. **参数自适应要求**：正式赛开局前可能调整血量、地图尺寸、单局时长、参战人数、自伤开关等参数（详见第四节）。请务必在 `on_round_start(map_info, config)` 中读取实时配置，切勿将地图尺寸、HP 或自伤假设写死在代码中。
+4. **面向固定赛制优化 & 适配不固定人数**：Tank Arena 正式比赛的核心规则是固定的（详见第四节 4.1：**大图 `{large_c}×{large_r}`、开启道具、血量 `1 HP`、开启反弹自伤、个人竞技 `180 s`、大乱斗 `5` 局 × `120 s`**），但**参战选手数量不固定（`2 ~ 8` 人）**。请针对这套固定赛制深度优化策略，同时确保算法对不同参战人数具备良好适应性；仍建议在 `on_round_start(map_info, config)` 中通过 `GameParams.from_round_config(config)` 读取实时配置，以便兼容本地各类自测场景。
 
 ### 2.3 推荐开发与迭代闭环
-1. 阅读本文档，结合 `arena_physics.py` 与 `game_params.py` 掌握精确物理判定。
+1. 阅读本文档，重点结合第四节**正式比赛固定赛制规则**以及 `arena_physics.py`、`game_params.py` 掌握精确物理判定。
 2. 分别编写 `bot_free_for_all.py` 与 `bot_deathmatch.py`（共享逻辑可放 `shared.py`）。
-3. 使用 `test_local.py` 在不同模式、人数、地图尺寸、血量和自伤设置下开展本地全员镜像自测。
+3. 使用 `test_local.py` 在正式赛配置（大图 `{large_c}×{large_r}`、1 HP、开启自伤与道具）下，覆盖不同参战人数（如 2 / 4 / 6 / 8 人）开展本地镜像自测。
 4. 通过终端战报与 `review_matches.py` 分析死因分布、单步耗时和阵亡前关键帧，持续迭代优化。
 
 ---
@@ -483,8 +489,8 @@ from game_params import DEFAULT_PARAMS, GameParams
 - `obs.tanks`: 其他坦克列表（含 `id, team_id, x, y, angle, hp, max_hp, alive, invuln, active_weapon, buffs`；当 `active_weapon.charge_timer > 0` 时表示对方正在激光蓄力）
 - `obs.bullets`: 在飞子弹列表（`id, x, y, vx, vy, bounces_left, age, owner_id`）
 - `obs.powerups`: 地图待拾取道具列表（`id, item_type, slot, x, y`）
-- `obs.walls`: 当前有效墙体线段列表（`x1, y1, x2, y2, wall_type`；`Sudden Death` 内墙溶解后会实时更新）
-- `obs.hazard_cells` / `obs.warning_cells` / `obs.safe_center` / `obs.sudden_death`: 大乱斗毒雾格列表、预警格列表、安全中心格坐标 `(col, row)`、是否已进入绝杀加时
+- `obs.walls`: 当前有效墙体线段列表（`x1, y1, x2, y2, wall_type`；`FINAL SHOWDOWN` 内墙溶解后会实时更新）
+- `obs.hazard_cells` / `obs.warning_cells` / `obs.safe_center` / `obs.final_showdown`: 大乱斗毒雾格列表、预警格列表、安全中心格坐标 `(col, row)`、是否已进入 `FINAL SHOWDOWN` 阶段
 - `obs.match`: `mode_id, round_index, total_rounds, elapsed, time_left, scores, tick`
 - `obs.map_info`: `cols, rows, cell_size`
 
@@ -535,24 +541,39 @@ from game_params import DEFAULT_PARAMS, GameParams
 
 ---
 
-## 四、游戏参数：当前默认值与赛前可调节范围
+## 四、正式比赛规则与游戏参数
 
-### 4.1 赛前可调节参数及范围
-正式对局开赛前，裁判/赛制可能对下表参数进行调整。**请务必通过 `GameParams.from_round_config(config)` 和 `obs` 动态读取实时值**：
+### 4.1 Tank Arena 正式比赛固定赛制配置（请重点针对优化）
 
-| 参数 | 配置字段路径 | 当前默认值 | 可调节范围 / 常见预设 |
+Tank Arena 正式比赛的规则参数**全部固定**，仅**参战选手数量不固定**。请直接针对以下正式赛配置进行策略设计与性能优化：
+
+| 比赛项 | 正式赛配置 | 说明与策略优化要点 |
+|---|---|---|
+| **地图尺寸** | **固定大图 `large`（`{large_c} × {large_r}`）** | 个人竞技与大乱斗均使用扩展后的新大图（共 `{large_c * large_r}` 格，`{large_w} × {large_h} px`）；注意大图下的寻路耗时（单帧 `<= 15 ms`）、路线规划与提前转点 |
+| **随机道具** | **固定开启**（`powerups.enabled = True`） | 速射炮 / 激光 / 保护罩均启用；大图交战周期长，合理控图抢夺道具收益显著 |
+| **坦克血量** | **固定 `1 HP`（一击必杀）** | 零容错率，任何单次子弹、激光或毒伤均直接阵亡；走位躲弹与护盾（可挡 `{pu.shield.max_hits}` 次）价值极高 |
+| **反弹自伤** | **固定开启**（`self_damage_enabled = True`） | 严防贴墙开火及狭道高反弹自伤弹道；发射激光时须检查反弹段不折返命中自身 |
+| **个人竞技时长** | **固定 `180 s`** | 单场 3 分钟无限复活混战，按净击杀（击杀 - 自杀）排名；兼顾高频高效击杀与零自杀 |
+| **大乱斗赛制** | **固定 `5` 个小局，单局 `120 s`** | 每局最后 `{md.ffa_flood_window_sec:g} s` 缩圈（每波黄框预警 **`{md.ffa_flood_warning_sec:g} s`**），剩余 `{fs_warn_at:g} s` 内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警，最后 `{md.ffa_final_showdown_window_sec:g} s` 溶解内墙正式进入 `FINAL SHOWDOWN`；在大图上预警时间更充裕，但仍需规划连通撤离路线避免被堵死 |
+| **参战选手数量** | **不固定（`2 ~ 8` 人）** | 赛场人数随分组动态变化：人多时防范多线夹击、把握混战收割时机；人少时强化 1v1 控图、反弹压制与残局博弈 |
+
+> 提示：尽管正式赛规则固定，仍建议通过 `GameParams.from_round_config(config)` 和 `obs.map_info` / `obs.tanks` 动态读取运行时参数，以便兼容不同人数的正式分组与本地自定义测试。
+
+### 4.2 平台当前默认配置与可选参数范围（供本地自测参考）
+
+| 参数 | 配置字段路径 | 当前默认值 | 平台支持范围 / 预设 |
 |---|---|---|---|
 | **游戏模式** | `mode.mode_id` | `{md.mode_id}` | `free_for_all`（大乱斗） / `deathmatch`（个人竞技） |
-| **参战玩家数** | `len(participants)` | — | `2 ~ 8` 人（含 AI 与人类） |
-| **地图尺寸** | `maze.map_size` (`cols × rows`) | `{m.map_size}` (`{m.cols}×{m.rows}`) | `small` (`7×5`) / `medium` (`10×7`) / `large` (`13×9`)；自定义支持 `cols >= 3, rows >= 3` |
-| **坦克最大血量** | `physics.tank_max_hp` | `{p.tank_max_hp}` HP | `1 ~ 10` HP（`1` 为一击必杀；常见预设 `1 / 2 / 3 / 5`） |
-| **反弹自伤开关** | `physics.self_damage_enabled` | `{p.self_damage_enabled}`（{self_dmg_str}） | `True`（开启） / `False`（关闭） |
-| **大乱斗小局数** | `mode.ffa_num_rounds` | `{md.ffa_num_rounds}` 局 | `1 ~ 600` 局（常见预设 `3 / 5 / 10 / 15`） |
-| **大乱斗单局时长** | `mode.ffa_round_duration_sec` | `{md.ffa_round_duration_sec:g} s` | `5 ~ 600 s`（界面可调 `10 ~ 600 s`；常见预设 `45 / 60 / 90 / 120 s`） |
-| **个人竞技总时长** | `mode.dm_duration_sec` | `{md.dm_duration_sec:g} s` | `5 ~ 3600 s`（界面可调 `15 ~ 3600 s`；常见预设 `60 / 120 / 180 / 300 / 600 s`） |
-| **随机道具总开关** | `powerups.enabled` | `{pu.enabled}`（{pu_enabled_str}） | `True`（开启） / `False`（关闭） |
+| **参战玩家数** | `len(participants)` | — | `2 ~ 8` 人（正式赛不固定） |
+| **地图尺寸** | `maze.map_size` (`cols × rows`) | `{m.map_size}` (`{m.cols}×{m.rows}`) | `small` (`{small_c}×{small_r}`) / `medium` (`{med_c}×{med_r}`) / `large` (`{large_c}×{large_r}`)；自定义支持 `cols >= 3, rows >= 3` |
+| **坦克最大血量** | `physics.tank_max_hp` | `{p.tank_max_hp}` HP | `1 ~ 10` HP（正式赛固定 `1` HP） |
+| **反弹自伤开关** | `physics.self_damage_enabled` | `{p.self_damage_enabled}`（{self_dmg_str}） | `True` / `False`（正式赛固定 `True`） |
+| **大乱斗小局数** | `mode.ffa_num_rounds` | `{md.ffa_num_rounds}` 局 | `1 ~ 600` 局（正式赛固定 `5` 局） |
+| **大乱斗单局时长** | `mode.ffa_round_duration_sec` | `{md.ffa_round_duration_sec:g} s` | `5 ~ 600 s`（正式赛固定 `120 s`） |
+| **个人竞技总时长** | `mode.dm_duration_sec` | `{md.dm_duration_sec:g} s` | `5 ~ 3600 s`（正式赛固定 `180 s`） |
+| **随机道具总开关** | `powerups.enabled` | `{pu.enabled}`（{pu_enabled_str}） | `True` / `False`（正式赛固定 `True`） |
 
-### 4.2 当前赛季默认物理、道具与模式参数快照
+### 4.3 当前赛季物理、道具与模式完整参数快照
 以下数值已同步写入当前目录的 `game_params.py`（`DEFAULT_PARAMS`）：
 - **移动与步长**：前进 `{p.forward_speed:g} px/s`，后退 `{p.backward_speed:g} px/s`，转向 `{p.turn_speed:g} rad/s`，步长 `1/{hz} s`。
 - **尺寸与碰撞**：`cell_size = {p.cell_size:g} px`，`tank_radius = {p.tank_radius:g} px`，`bullet_radius = {p.bullet_radius:g} px`，`barrel_length = {p.barrel_length:g} px`，`pickup_radius = {p.pickup_radius:g} px`。
@@ -562,7 +583,7 @@ from game_params import DEFAULT_PARAMS, GameParams
   - `rapid_fire`：持续 `{pu.rapid_fire.duration:g} s`，连射 `{pu.rapid_fire.burst_count}` 发，间隔 `{pu.rapid_fire.burst_interval:g} s`。
   - `shield`：持续 `{pu.shield.duration:g} s`，抵挡 `{pu.shield.max_hits}` 次。
   - `laser`：保留 `{pu.laser.duration:g} s`，次数 `{pu.laser.charges}`，蓄力 `{pu.laser.charge_duration:g} s`，射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射。
-- **大乱斗缩圈与绝杀**：最后 `{md.ffa_flood_window_sec:g} s` 缩圈，安全区波次比例 `{ratios_str}`，预警 `{md.ffa_flood_warning_sec:g} s`，毒伤间隔 `{md.ffa_poison_tick_interval:g} s` / 每次 `{md.ffa_poison_damage}` HP；最后 `{md.ffa_sudden_death_window_sec:g} s` 强制进入 `SUDDEN DEATH`（内墙闪烁 `{md.ffa_sudden_death_blink_sec:g} s` 后溶解，不增加额外时长）。
+- **大乱斗缩圈与 FINAL SHOWDOWN**：最后 `{md.ffa_flood_window_sec:g} s` 缩圈，安全区波次比例 `{ratios_str}`，预警 `{md.ffa_flood_warning_sec:g} s`，毒伤间隔 `{md.ffa_poison_tick_interval:g} s` / 每次 `{md.ffa_poison_damage}` HP；剩余 `{fs_warn_at:g} s` 时内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警，最后 `{md.ffa_final_showdown_window_sec:g} s` 溶解内墙正式进入 `FINAL SHOWDOWN`（不增加额外时长）。
 - **个人竞技复活**：复活延迟 `{md.dm_respawn_delay:g} s`，复活无敌 `{md.dm_respawn_invuln:g} s`。
 
 ---
@@ -578,17 +599,17 @@ uv run python review_matches.py --help
 ```
 
 ### 常用自测命令（`test_local.py`）
-默认将全部席位实例化为你当前的参赛程序（全员镜像对战），并输出排行榜、死因统计、步耗时与阵亡前关键帧，同时将完整战报 JSON 保存至 `./self_test_logs/`：
+默认使用当前赛季配置（大图 `{large_c}×{large_r}`、开启道具、1 HP、开启反弹自伤），并将全部席位实例化为你当前的参赛程序（全员镜像对战），输出排行榜、死因统计、步耗时与阵亡前关键帧，同时将完整战报 JSON 保存至 `./self_test_logs/`：
 
 ```bash
-# 1. 快速跑 1 小局默认大乱斗镜像自测（4 人）
+# 1. 快速跑 1 小局正式赛默认配置的大乱斗镜像自测（4 人，大图 16x11，120s）
 uv run python test_local.py
 
-# 2. 自定义大乱斗参数（人数、局数、时长、地图尺寸、血量、关闭自伤）
-uv run python test_local.py --mode free_for_all --players 6 --rounds 2 --duration 45 --map-size medium --hp 2 --no-self-damage
+# 2. 按正式赛完整 5 局赛制测试不同人数（例如 6 人大乱斗）
+uv run python test_local.py --mode free_for_all --players 6 --rounds 5 --duration 120 --map-size large
 
-# 3. 个人竞技自定义行列数模拟，并打印 0.5s 战局棋谱
-uv run python test_local.py --mode deathmatch --players 4 --duration 60 --cols 9 --rows 6 --timeline
+# 3. 个人竞技正式赛配置（大图 16x11，180s），并打印 0.5s 战局棋谱
+uv run python test_local.py --mode deathmatch --players 4 --duration 180 --map-size large --timeline
 ```
 
 ### 常用复盘命令（`review_matches.py`）
@@ -696,8 +717,8 @@ def _print_report(
             if ev.get("type") == "powerup_picked":
                 powerup_picks[str(ev.get("item_type", "unknown"))] += 1
         sd_flags = []
-        if rnd.get("sudden_death"):
-            sd_flags.append("SUDDEN_DEATH")
+        if rnd.get("final_showdown"):
+            sd_flags.append("FINAL SHOWDOWN")
         if rnd.get("walls_dissolved"):
             sd_flags.append("WALLS_DISSOLVED")
         flag_str = f" [{{', '.join(sd_flags)}}]" if sd_flags else ""
@@ -758,7 +779,7 @@ def _print_report(
                 for t in kf.get("tanks", []):
                     st = f"hp={{t['hp']}},a={{t['ammo']}}" if t.get("alive") else "DEAD"
                     parts.append(f"{{t['id']}}({{t['x']:.0f}},{{t['y']:.0f}},{{st}})")
-                sd = " [SUDDEN]" if kf.get("sudden_death") else ""
+                sd = " [FINAL SHOWDOWN]" if kf.get("final_showdown") else ""
                 print(
                     f"  t={{kf['elapsed']:>5.2f}}s{{sd}} | bullets={{kf.get('bullet_count', 0)}} | "
                     + " ; ".join(parts)
@@ -815,7 +836,7 @@ def main() -> int:
         "--map-size",
         choices=["small", "medium", "large"],
         default=None,
-        help="预设地图尺寸：small(7x5) / medium(10x7) / large(13x9)",
+        help="预设地图尺寸：small(10x7) / medium(13x9) / large(16x11)",
     )
     parser.add_argument("--cols", type=int, default=None, help="自定义迷宫列数（>=3，可覆盖 --map-size）")
     parser.add_argument("--rows", type=int, default=None, help="自定义迷宫行数（>=3，可覆盖 --map-size）")
@@ -1060,8 +1081,8 @@ def _print_match_report(data: dict[str, Any]) -> None:
                 kills_vs[vid] += 1
             if vid in my_ids:
                 cause = str(d.get("cause", "unknown"))
-                if d.get("sudden_death") and cause not in ("poison", "self_ricochet"):
-                    cause = f"{{cause}} (sudden_death)"
+                if d.get("final_showdown") and cause not in ("poison", "self_ricochet"):
+                    cause = f"{{cause}} (final_showdown)"
                 death_causes[cause] += 1
                 deaths_by[str(kid or "environment")] += 1
                 my_deaths.append(d)
@@ -1128,7 +1149,7 @@ def _print_timeline(data: dict[str, Any], round_num: int) -> None:
         for t in kf.get("tanks", []):
             state = f"hp={{t['hp']}},a={{t['ammo']}}" if t.get("alive") else "DEAD"
             tank_parts.append(f"{{t['id']}}({{t['x']:.0f}},{{t['y']:.0f}},{{state}})")
-        sd_tag = " [SUDDEN]" if kf.get("sudden_death") else ""
+        sd_tag = " [FINAL SHOWDOWN]" if kf.get("final_showdown") else ""
         print(
             f"  t={{kf['elapsed']:>5.2f}}s{{sd_tag}} | bullets={{kf.get('bullet_count', 0)}} | "
             + " ; ".join(tank_parts)

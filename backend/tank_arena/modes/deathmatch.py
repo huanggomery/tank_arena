@@ -37,7 +37,7 @@ class DeathmatchMode(BaseGameMode):
         maze: MazeData,
     ) -> None:
         world.time_left = config.mode.dm_duration_sec
-        world.sudden_death = False
+        world.final_showdown = False
         world.wall_blink = False
         world.walls_dissolved = False
         world.hazard_cells = []

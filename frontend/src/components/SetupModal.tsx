@@ -240,9 +240,9 @@ export function SetupModal({
                   onChange={(e) => patch({ mapSize: e.target.value as MapSize })}
                   className="bg-white border border-[#d4d4d8] rounded px-1.5 py-0.5 text-xs"
                 >
-                  <option value="small">小图 7×5</option>
-                  <option value="medium">中图 10×7</option>
-                  <option value="large">大图 13×9</option>
+                  <option value="small">小图 10×7</option>
+                  <option value="medium">中图 13×9</option>
+                  <option value="large">大图 16×11</option>
                 </select>
               </div>
 

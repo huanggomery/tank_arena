@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 class FreeForAllMode(BaseGameMode):
     mode_id = "free_for_all"
     display_name = "Free-For-All"
-    description = "多小局存活制，综合积分排名，末段随机连通缩圈，最后阶段强制破壁绝杀"
+    description = "多小局存活制，综合积分排名，末段随机连通缩圈，最后阶段 FINAL SHOWDOWN 拆墙决战"
 
     def __init__(self) -> None:
         self._elim_counter: int = 0
@@ -48,7 +48,7 @@ class FreeForAllMode(BaseGameMode):
         maze: MazeData,
     ) -> None:
         world.time_left = config.mode.ffa_round_duration_sec
-        world.sudden_death = False
+        world.final_showdown = False
         world.wall_blink = False
         world.wall_blink_timer = 0.0
         world.walls_dissolved = False
@@ -166,7 +166,7 @@ class FreeForAllMode(BaseGameMode):
     ) -> None:
         mc = config.mode
         window = mc.ffa_flood_window_sec
-        if not world.sudden_death and world.time_left > window:
+        if not world.final_showdown and world.time_left > window:
             world.hazard_cells = []
             world.warning_cells = []
             return
@@ -179,8 +179,8 @@ class FreeForAllMode(BaseGameMode):
             return
 
         warn_sec = mc.ffa_flood_warning_sec
-        sd_window = mc.ffa_sudden_death_window_sec
-        flood_span = max(0.1, window - sd_window) if window > sd_window else max(0.1, window)
+        fs_window = mc.ffa_final_showdown_window_sec
+        flood_span = max(0.1, window - fs_window) if window > fs_window else max(0.1, window)
         usable_span = max(0.1, flood_span - warn_sec)
         wave_step = usable_span / total_waves
 
@@ -242,27 +242,35 @@ class FreeForAllMode(BaseGameMode):
         if alive_count < 2:
             return
 
-        # Forced Sudden Death during the final ffa_sudden_death_window_sec (no extra overtime)
-        if not world.sudden_death and world.time_left <= config.mode.ffa_sudden_death_window_sec:
-            world.sudden_death = True
+        fs_window = config.mode.ffa_final_showdown_window_sec
+        blink_sec = config.mode.ffa_final_showdown_blink_sec
+        warn_threshold = fs_window + blink_sec
+
+        # Pre-FINAL-SHOWDOWN wall blink warning: starts blink_sec before fs_window
+        if (
+            not world.final_showdown
+            and not world.wall_blink
+            and blink_sec > 0.0
+            and world.time_left <= warn_threshold + 1e-9
+            and world.time_left > fs_window + 1e-9
+        ):
             world.wall_blink = True
-            world.wall_blink_timer = config.mode.ffa_sudden_death_blink_sec
-            engine.emit_event("sudden_death_started", tick=world.tick)
-            if world.wall_blink_timer <= 0.0 and not world.walls_dissolved:
-                world.walls = [w for w in world.walls if not w.is_inner]
-                world.wall_blink = False
-                world.walls_dissolved = True
-                engine.emit_event("walls_dissolved", tick=world.tick)
+            world.wall_blink_timer = max(0.0, world.time_left - fs_window)
             return
 
-        if world.sudden_death:
-            if world.wall_blink and not world.walls_dissolved:
-                world.wall_blink_timer = max(0.0, world.wall_blink_timer - dt)
-                if world.wall_blink_timer <= 0.0:
-                    world.walls = [w for w in world.walls if not w.is_inner]
-                    world.wall_blink = False
-                    world.walls_dissolved = True
-                    engine.emit_event("walls_dissolved", tick=world.tick)
+        if world.wall_blink and not world.walls_dissolved:
+            world.wall_blink_timer = max(0.0, world.time_left - fs_window)
+
+        # Forced FINAL SHOWDOWN during the final ffa_final_showdown_window_sec (no extra overtime)
+        if not world.final_showdown and world.time_left <= fs_window + 1e-9:
+            world.final_showdown = True
+            world.wall_blink = False
+            world.wall_blink_timer = 0.0
+            engine.emit_event("final_showdown_started", tick=world.tick)
+            if not world.walls_dissolved:
+                world.walls = [w for w in world.walls if not w.is_inner]
+                world.walls_dissolved = True
+                engine.emit_event("walls_dissolved", tick=world.tick)
 
     def check_round_end(
         self,

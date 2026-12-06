@@ -34,7 +34,7 @@ interface ExpandedFrame {
 interface TimelineMarker {
   frameIdx: number;
   pct: number;
-  kind: 'kill' | 'sudden_death';
+  kind: 'kill' | 'final_showdown';
   title: string;
 }
 
@@ -59,7 +59,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
 
   for (const r of payload.rounds) {
     const frames: ExpandedFrame[] = [];
-    const rawMarkers: Array<{ frameIdx: number; kind: 'kill' | 'sudden_death'; title: string }> = [];
+    const rawMarkers: Array<{ frameIdx: number; kind: 'kill' | 'final_showdown'; title: string }> = [];
 
     let curPowerups: PowerUpDto[] = [];
     let curHazards: Array<[number, number]> = [];
@@ -169,12 +169,12 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
             killEvents.push({ victimId: vid, x: vt.x, y: vt.y, color: vt.color });
           }
           rawMarkers.push({ frameIdx: index, kind: 'kill', title: '击杀' });
-        } else if (ev.type === 'sudden_death_started') {
-          rawMarkers.push({ frameIdx: index, kind: 'sudden_death', title: '绝杀阶段' });
+        } else if (ev.type === 'final_showdown_started') {
+          rawMarkers.push({ frameIdx: index, kind: 'final_showdown', title: 'FINAL SHOWDOWN' });
         }
       }
 
-      const suddenDeath = (flags & 1) !== 0;
+      const finalShowdown = (flags & 1) !== 0;
       const wallBlink = (flags & 2) !== 0;
       const wallsDissolved = (flags & 4) !== 0;
       const roundOver = (flags & 8) !== 0;
@@ -189,7 +189,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
         time_left: timeLeft,
         paused: false,
         speed: 1,
-        sudden_death: suddenDeath,
+        final_showdown: finalShowdown,
         wall_blink: wallBlink,
         walls_dissolved: wallsDissolved,
         round_over: roundOver,
@@ -487,8 +487,8 @@ export function ReplayPlayerView({
                 <span>
                   {roundCount > 1 ? `R${currentFrame.roundIndex}/${roundCount} · ` : ''}
                   {playing ? `REPLAY ${speed}x` : isRoundEnd ? '本局结束' : 'PAUSED'} ·{' '}
-                  {currentFrame.state.sudden_death
-                    ? `SUDDEN DEATH · ${formatClock(currentFrame.state.time_left)}`
+                  {currentFrame.state.final_showdown
+                    ? `FINAL SHOWDOWN · ${formatClock(currentFrame.state.time_left)}`
                     : formatClock(currentFrame.state.time_left)}
                 </span>
               </div>
@@ -547,7 +547,7 @@ export function ReplayPlayerView({
                       style={{ left: `${m.pct}%` }}
                       title={m.title}
                       className={
-                        m.kind === 'sudden_death'
+                        m.kind === 'final_showdown'
                           ? 'absolute -top-0.5 w-1.5 h-3 rounded-full bg-amber-500'
                           : 'absolute -top-0.5 w-1.5 h-3 rounded-full bg-rose-500'
                       }
@@ -568,7 +568,7 @@ export function ReplayPlayerView({
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-amber-500" />
-                  加时
+                  FINAL SHOWDOWN
                 </span>
               </div>
               <span className="tabular-nums">{formatClock(activeRound?.duration ?? 0)}</span>

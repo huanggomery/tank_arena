@@ -144,9 +144,13 @@ def test_cli_init_contestant_test_local_and_review_matches_cleanup() -> None:
         intro_idx = spec_text.index("## 一、游戏介绍")
         task_idx = spec_text.index("## 二、参赛任务说明")
         dev_idx = spec_text.index("## 三、开发指南")
-        params_idx = spec_text.index("## 四、游戏参数：当前默认值与赛前可调节范围")
+        params_idx = spec_text.index("## 四、正式比赛规则与游戏参数")
         tools_idx = spec_text.index("## 五、本地自测与复盘工具")
         assert intro_idx < task_idx < dev_idx < params_idx < tools_idx
+        assert "16 × 11" in spec_text
+        assert "180 s" in spec_text
+        assert "120 s" in spec_text
+        assert "8 s" in spec_text
         assert "--help" in spec_text
 
         for isolated_file in ("SDK_SPEC.md", "game_params.py", "arena_physics.py"):
@@ -441,7 +445,7 @@ def test_fastapi_rest_and_websocket_integration() -> None:
         init_msg = ws.receive_json()
         assert init_msg["type"] == "init"
         assert init_msg["match_id"] == match_id
-        assert init_msg["map"]["cols"] == 7
+        assert init_msg["map"]["cols"] == 10
 
         ws.send_json({"type": "input", "player": "p1", "move": 1, "turn": 0, "fire": True})
         ws.send_json({"type": "input", "player": "p2", "move": 0, "turn": 1, "fire": False})
@@ -495,7 +499,7 @@ def test_root_game_config_toml_loads_and_matches_defaults() -> None:
     assert loaded.mode.ffa_flood_wave_safe_ratios == sorted(
         raw["mode"]["ffa_flood_wave_safe_ratios"], reverse=True
     )
-    assert loaded.mode.ffa_sudden_death_window_sec == raw["mode"]["ffa_sudden_death_window_sec"]
+    assert loaded.mode.ffa_final_showdown_window_sec == raw["mode"]["ffa_final_showdown_window_sec"]
     assert loaded.mode.ffa_win_weight == raw["mode"]["ffa_win_weight"]
     assert loaded.mode.ffa_kill_weight == raw["mode"]["ffa_kill_weight"]
     assert loaded.mode.ffa_suicide_weight == raw["mode"]["ffa_suicide_weight"]
@@ -540,8 +544,8 @@ ffa_flood_warning_sec = 3.5
 ffa_flood_wave_safe_ratios = [0.75, 0.55, 0.40]
 ffa_poison_tick_interval = 0.25
 ffa_poison_damage = 2
-ffa_sudden_death_window_sec = 12.0
-ffa_sudden_death_blink_sec = 1.5
+ffa_final_showdown_window_sec = 12.0
+ffa_final_showdown_blink_sec = 1.5
 """,
         encoding="utf-8",
     )
@@ -606,8 +610,8 @@ ffa_sudden_death_blink_sec = 1.5
     assert mcfg["physics"]["self_damage_enabled"] is False
     assert mcfg["physics"]["forward_speed"] == 210.0
     assert mcfg["physics"]["max_ammo"] == 8
-    assert mcfg["maze"]["cols"] == 10
-    assert mcfg["maze"]["rows"] == 7
+    assert mcfg["maze"]["cols"] == 13
+    assert mcfg["maze"]["rows"] == 9
     assert mcfg["powerups"]["enabled"] is False
     assert mcfg["mode"]["ffa_flood_window_sec"] == 30.0
     assert mcfg["mode"]["ffa_flood_wave_safe_ratios"] == [0.75, 0.55, 0.40]

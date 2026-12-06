@@ -159,7 +159,7 @@ class WorldState:
     tick: int = 0
     elapsed: float = 0.0
     time_left: float = 90.0
-    sudden_death: bool = False
+    final_showdown: bool = False
     wall_blink: bool = False
     wall_blink_timer: float = 0.0
     walls_dissolved: bool = False
@@ -178,7 +178,7 @@ class StepResult:
     round_index: int
     elapsed: float
     time_left: float
-    sudden_death: bool
+    final_showdown: bool
     wall_blink: bool
     walls_dissolved: bool
     round_over: bool

@@ -110,9 +110,9 @@ const FFA_ROUND_PRESETS = [3, 5, 10, 15] as const;
 const FFA_DURATION_PRESETS = [45, 60, 90, 120] as const;
 const DM_DURATION_PRESETS = [60, 120, 180, 300, 600] as const;
 const MAP_SIZE_OPTIONS: ReadonlyArray<{ id: MapSize; label: string; dims: string }> = [
-  { id: 'small', label: '小图', dims: '7 × 5' },
-  { id: 'medium', label: '中图', dims: '10 × 7' },
-  { id: 'large', label: '大图', dims: '13 × 9' },
+  { id: 'small', label: '小图', dims: '10 × 7' },
+  { id: 'medium', label: '中图', dims: '13 × 9' },
+  { id: 'large', label: '大图', dims: '16 × 11' },
 ];
 
 export function ModeSetupView({
@@ -198,7 +198,7 @@ export function ModeSetupView({
                     1. 模式与对局规则
                   </span>
                   <span className="font-mono text-[11px] text-zinc-400">
-                    {isFFA ? '多轮毒圈淘汰 · 加时拆墙' : '无限复活 · 净击杀排名'}
+                    {isFFA ? '多轮毒圈淘汰 · FINAL SHOWDOWN' : '无限复活 · 净击杀排名'}
                   </span>
                 </div>
 

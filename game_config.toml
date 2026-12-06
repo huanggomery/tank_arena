@@ -35,11 +35,11 @@ wall_slide_iterations = 3   # 贴墙滑动松弛迭代次数
 ccd_max_substeps = 8        # 连续碰撞检测最大子步数
 
 [maze]
-map_size = "small"          # 默认地图尺寸: "small"(7x5) / "medium"(10x7) / "large"(13x9)
+map_size = "large"          # 默认地图尺寸: "small"(10x7) / "medium"(13x9) / "large"(16x11)
 loop_ratio = 0.28           # 迷宫随机拆墙环路比例 (0.0~1.0)
 # 如需覆盖预设行列数，可取消下面两行注释（保持注释则随 map_size 自动同步）:
-# cols = 7
-# rows = 5
+# cols = 16
+# rows = 11
 
 [powerups]
 # --- 道具系统开关与刷新参数 ---
@@ -75,18 +75,18 @@ charge_duration = 0.3       # 激光发射前蓄力时间 (s, 蓄力期间坦克
 [mode]
 mode_id = "free_for_all"    # 默认模式: "free_for_all" | "deathmatch"
 
-# --- 大乱斗 (Free-For-All) 缩圈与绝杀参数 ---
+# --- 大乱斗 (Free-For-All) 缩圈与 FINAL SHOWDOWN 参数 ---
 ffa_flood_window_sec = 40.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
-ffa_flood_warning_sec = 4.0       # 每层缩圈黄框预警持续时间 (s)
+ffa_flood_warning_sec = 8.0       # 每层缩圈黄框预警持续时间 (s)
 ffa_flood_wave_safe_ratios = [0.70, 0.40, 0.20]  # 逐波缩圈保留的安全区面积比例（为空则使用默认值 [0.70, 0.50, 0.30]）
 ffa_poison_tick_interval = 0.5    # 毒圈持续伤害触发间隔 (s)
 ffa_poison_damage = 1             # 每次毒圈造成的伤害值
-ffa_sudden_death_window_sec = 10.0 # 回合倒计时剩余多少秒时强制进入 SUDDEN DEATH (s，不增加额外时长)
-ffa_sudden_death_blink_sec = 2.0  # 绝杀内墙溶解前闪烁警告时长 (s)
+ffa_final_showdown_window_sec = 10.0 # 回合倒计时剩余多少秒时溶解内墙并正式进入 FINAL SHOWDOWN (s，不增加额外时长)
+ffa_final_showdown_blink_sec = 2.0  # FINAL SHOWDOWN 开始前提前多久开始内墙闪烁预警 (s，默认剩余 12s 开始闪烁，10s 溶解进入决战)
 
 # --- 大乱斗常规与计分参数 ---
-ffa_num_rounds = 10               # 默认小局数
-ffa_round_duration_sec = 90.0     # 默认单局时长 (s)
+ffa_num_rounds = 5                # 默认小局数
+ffa_round_duration_sec = 120.0    # 默认单局时长 (s)
 ffa_win_weight = 2.0              # 胜场得分权重
 ffa_kill_weight = 1.0             # 击杀得分权重
 ffa_suicide_weight = 0.0          # 自杀扣分权重（大乱斗默认不额外扣分）

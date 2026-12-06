@@ -108,11 +108,11 @@ def test_config_and_worldstate_defaults() -> None:
     with pytest.raises(ValidationError):
         PhysicsConfig(tank_max_hp=11)
 
-    assert (MazeConfig(map_size="small").cols, MazeConfig(map_size="small").rows) == (7, 5)
-    assert (MazeConfig(map_size="medium").cols, MazeConfig(map_size="medium").rows) == (10, 7)
-    assert (MazeConfig(map_size="large").cols, MazeConfig(map_size="large").rows) == (13, 9)
+    assert (MazeConfig(map_size="small").cols, MazeConfig(map_size="small").rows) == (10, 7)
+    assert (MazeConfig(map_size="medium").cols, MazeConfig(map_size="medium").rows) == (13, 9)
+    assert (MazeConfig(map_size="large").cols, MazeConfig(map_size="large").rows) == (16, 11)
     custom = MazeConfig(map_size="medium", cols=11)
-    assert (custom.cols, custom.rows) == (11, 7)
+    assert (custom.cols, custom.rows) == (11, 9)
 
     cfg = MatchConfig()
     assert cfg.maze.loop_ratio == 0.28
@@ -203,7 +203,7 @@ def test_observation_frozen_immutability() -> None:
         hazard_cells=[(0, 0)],
         warning_cells=[(1, 0)],
         safe_center=(3, 2),
-        sudden_death=False,
+        final_showdown=False,
         match=MatchView(
             mode_id="free_for_all",
             round_index=1,
@@ -217,7 +217,7 @@ def test_observation_frozen_immutability() -> None:
     )
 
     with pytest.raises(ValidationError):
-        obs.sudden_death = True  # type: ignore[misc]
+        obs.final_showdown = True  # type: ignore[misc]
     with pytest.raises(ValidationError):
         obs.self_tank.x = 999.0  # type: ignore[misc]
     with pytest.raises(ValidationError):
@@ -247,7 +247,7 @@ def test_basebot_abstract_contract() -> None:
 
 
 def test_maze_presets_dimensions_and_outer_walls() -> None:
-    expected = {"small": (7, 5), "medium": (10, 7), "large": (13, 9)}
+    expected = {"small": (10, 7), "medium": (13, 9), "large": (16, 11)}
     for size_name, (cols, rows) in expected.items():
         maze = generate_maze_from_config(MazeConfig(map_size=size_name), seed=42)  # type: ignore[arg-type]
         assert (maze.cols, maze.rows) == (cols, rows)
@@ -276,7 +276,7 @@ def test_maze_dfs_100pct_connectivity() -> None:
 
 
 def test_maze_loop_ratio_exact_wall_counts() -> None:
-    expected_inner = {"small": 17, "medium": 39, "large": 69}
+    expected_inner = {"small": 39, "medium": 69, "large": 108}
     for size_name, inner_count in expected_inner.items():
         maze = generate_maze_from_config(MazeConfig(map_size=size_name), seed=2026)  # type: ignore[arg-type]
         assert len(maze.inner_walls) == inner_count
@@ -692,9 +692,9 @@ def test_maze_validation_and_config_consistency() -> None:
             generate_maze(7, 5, loop_ratio=bad_ratio, seed=0)
 
     mc = MazeConfig(map_size="small")
-    assert resolve_maze_dimensions(mc) == (7, 5)
+    assert resolve_maze_dimensions(mc) == (10, 7)
     mc.cols = 11
-    assert resolve_maze_dimensions(mc) == (11, 5)
+    assert resolve_maze_dimensions(mc) == (11, 7)
 
 
 def test_bullet_target_filter_receives_exact_substep_hit_time() -> None:

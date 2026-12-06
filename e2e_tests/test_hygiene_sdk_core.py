@@ -352,7 +352,7 @@ def test_all_sdk_view_models_and_observation_construction() -> None:
         hazard_cells=[(0, 0)],
         warning_cells=[(1, 0)],
         safe_center=(3, 2),
-        sudden_death=False,
+        final_showdown=False,
         match=match,
         map_info=map_info,
     )
@@ -616,13 +616,13 @@ def test_maze_config_presets_and_partial_override() -> None:
     medium = MazeConfig(map_size="medium")
     large = MazeConfig(map_size="large")
 
-    assert (small.cols, small.rows) == (7, 5)
-    assert (medium.cols, medium.rows) == (10, 7)
-    assert (large.cols, large.rows) == (13, 9)
+    assert (small.cols, small.rows) == (10, 7)
+    assert (medium.cols, medium.rows) == (13, 9)
+    assert (large.cols, large.rows) == (16, 11)
     assert small.loop_ratio == 0.28
 
     partial = MazeConfig(map_size="medium", cols=11)
-    assert (partial.cols, partial.rows) == (11, 7)
+    assert (partial.cols, partial.rows) == (11, 9)
 
 
 @pytest.mark.tier1
@@ -651,15 +651,15 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert mode.dm_duration_sec == 180.0
     assert mode.dm_respawn_delay == 2.0
     assert mode.dm_respawn_invuln == 1.5
-    assert mode.ffa_num_rounds == 10
-    assert mode.ffa_round_duration_sec == 90.0
+    assert mode.ffa_num_rounds == 5
+    assert mode.ffa_round_duration_sec == 120.0
     assert mode.ffa_win_weight == 2.0
     assert mode.ffa_kill_weight == 1.0
     assert mode.ffa_placement_points == {}
     assert mode.ffa_suicide_weight == 0.0
     assert mode.ffa_flood_window_sec == 40.0
-    assert mode.ffa_flood_warning_sec == 4.0
-    assert mode.ffa_sudden_death_window_sec == 10.0
+    assert mode.ffa_flood_warning_sec == 8.0
+    assert mode.ffa_final_showdown_window_sec == 10.0
     assert mode.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
 
 
@@ -718,7 +718,7 @@ def test_step_result_snapshot_and_game_event_to_dict() -> None:
         round_index=1,
         elapsed=2.0,
         time_left=88.0,
-        sudden_death=False,
+        final_showdown=False,
         wall_blink=False,
         walls_dissolved=False,
         round_over=False,
@@ -803,8 +803,8 @@ def test_maze_config_validation_bounds_and_preset_sync() -> None:
     assert (min_cfg.cols, min_cfg.rows, min_cfg.loop_ratio) == (3, 3, 0.0)
     assert MazeConfig(loop_ratio=1.0).loop_ratio == 1.0
 
-    only_rows = MazeConfig(map_size="large", rows=11)
-    assert (only_rows.cols, only_rows.rows) == (13, 11)
+    only_rows = MazeConfig(map_size="large", rows=13)
+    assert (only_rows.cols, only_rows.rows) == (16, 13)
 
     for kwargs in (
         {"cols": 2},
@@ -861,7 +861,8 @@ def test_match_config_json_roundtrip_with_participants() -> None:
     restored = MatchConfig.model_validate_json(dumped)
     assert restored == cfg
     assert restored.physics.tank_max_hp == 5
-    assert restored.maze.cols == 13
+    assert restored.maze.cols == 16
+    assert restored.maze.rows == 11
     assert restored.participants[0].team_id == "alpha"
 
 

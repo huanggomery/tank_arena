@@ -146,7 +146,7 @@ export function HomeView({
               </div>
               <div className="text-base font-extrabold text-zinc-900">大乱斗</div>
               <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                多小局淘汰制，毒圈缩圈与绝杀加时，按综合积分决出总冠军。
+                多小局淘汰制，毒圈缩圈与 FINAL SHOWDOWN 拆墙决战，按综合积分决出总冠军。
               </p>
             </button>
 

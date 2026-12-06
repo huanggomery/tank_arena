@@ -12,7 +12,7 @@ interface TopBarProps {
   timeLeft: number;
   paused: boolean;
   speed: number;
-  suddenDeath: boolean;
+  finalShowdown: boolean;
   hasMatch: boolean;
   socketStatus: SocketStatus;
   onTogglePause: () => void;
@@ -34,7 +34,7 @@ export function TopBar({
   timeLeft,
   paused,
   speed,
-  suddenDeath,
+  finalShowdown,
   hasMatch,
   socketStatus,
   onTogglePause,
@@ -99,14 +99,14 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        {suddenDeath && (
+        {finalShowdown && (
           <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-red-600 text-white">
-            SUDDEN DEATH
+            FINAL SHOWDOWN
           </span>
         )}
         <span
           className={`font-mono text-sm font-bold tabular-nums ${
-            suddenDeath ? 'text-red-600' : 'text-zinc-900'
+            finalShowdown ? 'text-red-600' : 'text-zinc-900'
           }`}
         >
           {formatClock(timeLeft)}

@@ -122,6 +122,6 @@ class Observation(BaseModel):
     hazard_cells: list[tuple[int, int]]
     warning_cells: list[tuple[int, int]]
     safe_center: tuple[int, int]
-    sudden_death: bool
+    final_showdown: bool
     match: MatchView
     map_info: MapInfoView

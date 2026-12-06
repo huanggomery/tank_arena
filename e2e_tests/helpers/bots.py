@@ -129,7 +129,7 @@ def make_dummy_observation(
         hazard_cells=[],
         warning_cells=[],
         safe_center=(cols // 2, rows // 2),
-        sudden_death=False,
+        final_showdown=False,
         match=MatchView(
             mode_id=mode_id,
             round_index=1,

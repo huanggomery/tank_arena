@@ -29,9 +29,9 @@ from tank_arena.core.types import WallSegment
 @pytest.mark.feature("F4")
 def test_maze_presets_dimensions_and_outer_walls() -> None:
     expected = {
-        "small": (7, 5),
-        "medium": (10, 7),
-        "large": (13, 9),
+        "small": (10, 7),
+        "medium": (13, 9),
+        "large": (16, 11),
     }
     for size_name, (exp_cols, exp_rows) in expected.items():
         maze = generate_maze_from_config(MazeConfig(map_size=size_name), seed=42)

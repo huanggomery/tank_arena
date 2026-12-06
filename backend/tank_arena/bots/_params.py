@@ -62,10 +62,10 @@ class BotParams:
     # Mode
     mode_id: str = "free_for_all"
     ffa_flood_window_sec: float = 40.0
-    ffa_flood_warning_sec: float = 4.0
+    ffa_flood_warning_sec: float = 8.0
     ffa_poison_tick_interval: float = 0.5
-    ffa_sudden_death_window_sec: float = 10.0
-    ffa_sudden_death_blink_sec: float = 2.0
+    ffa_final_showdown_window_sec: float = 10.0
+    ffa_final_showdown_blink_sec: float = 2.0
     dm_respawn_invuln: float = 1.5
 
     @property
@@ -115,7 +115,7 @@ class BotParams:
             ffa_flood_window_sec=float(md.get("ffa_flood_window_sec", base.ffa_flood_window_sec)),
             ffa_flood_warning_sec=float(md.get("ffa_flood_warning_sec", base.ffa_flood_warning_sec)),
             ffa_poison_tick_interval=float(md.get("ffa_poison_tick_interval", base.ffa_poison_tick_interval)),
-            ffa_sudden_death_window_sec=float(md.get("ffa_sudden_death_window_sec", base.ffa_sudden_death_window_sec)),
-            ffa_sudden_death_blink_sec=float(md.get("ffa_sudden_death_blink_sec", base.ffa_sudden_death_blink_sec)),
+            ffa_final_showdown_window_sec=float(md.get("ffa_final_showdown_window_sec", base.ffa_final_showdown_window_sec)),
+            ffa_final_showdown_blink_sec=float(md.get("ffa_final_showdown_blink_sec", base.ffa_final_showdown_blink_sec)),
             dm_respawn_invuln=float(md.get("dm_respawn_invuln", base.dm_respawn_invuln)),
         )

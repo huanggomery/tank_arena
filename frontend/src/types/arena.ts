@@ -261,8 +261,8 @@ export interface ServerGameConfig {
     ffa_flood_wave_safe_ratios: number[];
     ffa_poison_tick_interval: number;
     ffa_poison_damage: number;
-    ffa_sudden_death_window_sec: number;
-    ffa_sudden_death_blink_sec: number;
+    ffa_final_showdown_window_sec: number;
+    ffa_final_showdown_blink_sec: number;
   };
 }
 
@@ -306,7 +306,7 @@ export interface WsStateFrame {
   time_left: number;
   paused: boolean;
   speed: number;
-  sudden_death: boolean;
+  final_showdown: boolean;
   wall_blink: boolean;
   walls_dissolved: boolean;
   round_over?: boolean;

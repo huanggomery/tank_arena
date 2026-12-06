@@ -40,14 +40,14 @@ class PhysicsConfig(BaseModel):
 
 class MazeConfig(BaseModel):
     MAZE_PRESETS: ClassVar[dict[str, tuple[int, int]]] = {
-        "small": (7, 5),
-        "medium": (10, 7),
-        "large": (13, 9),
+        "small": (10, 7),
+        "medium": (13, 9),
+        "large": (16, 11),
     }
 
-    map_size: Literal["small", "medium", "large"] = "small"
-    cols: int = Field(default=7, ge=3)
-    rows: int = Field(default=5, ge=3)
+    map_size: Literal["small", "medium", "large"] = "large"
+    cols: int = Field(default=16, ge=3)
+    rows: int = Field(default=11, ge=3)
     loop_ratio: float = Field(default=0.28, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
@@ -102,21 +102,21 @@ class ModeConfig(BaseModel):
     dm_duration_sec: float = Field(default=180.0, ge=5.0, le=3600.0)
     dm_respawn_delay: float = Field(default=2.0, ge=0.0)
     dm_respawn_invuln: float = Field(default=1.5, ge=0.0)
-    ffa_num_rounds: int = Field(default=10, ge=1, le=600)
-    ffa_round_duration_sec: float = Field(default=90.0, ge=5.0, le=600.0)
+    ffa_num_rounds: int = Field(default=5, ge=1, le=600)
+    ffa_round_duration_sec: float = Field(default=120.0, ge=5.0, le=600.0)
     ffa_win_weight: float = 2.0
     ffa_kill_weight: float = 1.0
     ffa_placement_points: dict[int, float] = Field(default_factory=dict)
     ffa_suicide_weight: float = 0.0
     ffa_flood_window_sec: float = 40.0
-    ffa_flood_warning_sec: float = 4.0
+    ffa_flood_warning_sec: float = 8.0
     ffa_flood_wave_safe_ratios: list[float] = Field(
         default_factory=lambda: [0.70, 0.50, 0.30]
     )
     ffa_poison_tick_interval: float = Field(default=0.5, gt=0.0)
     ffa_poison_damage: int = Field(default=1, ge=1)
-    ffa_sudden_death_window_sec: float = Field(default=10.0, ge=0.0)
-    ffa_sudden_death_blink_sec: float = Field(default=2.0, ge=0.0)
+    ffa_final_showdown_window_sec: float = Field(default=10.0, ge=0.0)
+    ffa_final_showdown_blink_sec: float = Field(default=2.0, ge=0.0)
 
     @field_validator("ffa_flood_wave_safe_ratios")
     @classmethod

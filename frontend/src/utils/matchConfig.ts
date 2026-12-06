@@ -86,27 +86,23 @@ export function createDefaultMatchForm(
   serverConfig?: ServerGameConfig | null,
 ): MatchFormDraft {
   const safeBots = bots.length > 0 ? bots : FALLBACK_BOTS;
-  const contestants = safeBots.filter((b) => b.source === 'contestant');
-  const pool = contestants.length > 0 ? [...contestants, ...safeBots] : safeBots;
-  const pickBot = (idx: number): string => {
-    const chosen = pool[idx % pool.length] ?? safeBots[0];
-    return `bot:${chosen.id}`;
-  };
+  const noviceBot =
+    safeBots.find((b) => b.id === 'baseline_novice') ?? safeBots[0] ?? FALLBACK_BOTS[0];
+  const noviceSelection = `bot:${noviceBot.id}`;
 
   return {
     modeId: serverConfig?.mode?.mode_id ?? 'free_for_all',
-    mapSize: serverConfig?.maze?.map_size ?? 'small',
+    mapSize: serverConfig?.maze?.map_size ?? 'large',
     tankMaxHp: clampInt(serverConfig?.physics?.tank_max_hp ?? 1, 1, 10, 1),
     selfDamageEnabled: serverConfig?.physics?.self_damage_enabled ?? true,
-    ffaNumRounds: clampInt(serverConfig?.mode?.ffa_num_rounds ?? 10, 1, 600, 10),
-    ffaRoundDurationSec: clampNumber(serverConfig?.mode?.ffa_round_duration_sec ?? 90, 5, 600, 90),
+    ffaNumRounds: clampInt(serverConfig?.mode?.ffa_num_rounds ?? 5, 1, 600, 5),
+    ffaRoundDurationSec: clampNumber(serverConfig?.mode?.ffa_round_duration_sec ?? 120, 5, 600, 120),
     dmDurationSec: clampNumber(serverConfig?.mode?.dm_duration_sec ?? 180, 5, 3600, 180),
     seats: [
       { uid: 'seat_1', selection: 'human_p1', color: TANK_PALETTE[0] },
       { uid: 'seat_2', selection: 'human_p2', color: TANK_PALETTE[1] },
-      { uid: 'seat_3', selection: pickBot(0), color: TANK_PALETTE[2] },
-      { uid: 'seat_4', selection: pickBot(1), color: TANK_PALETTE[3] },
-      { uid: 'seat_5', selection: pickBot(2), color: TANK_PALETTE[4] },
+      { uid: 'seat_3', selection: noviceSelection, color: TANK_PALETTE[2] },
+      { uid: 'seat_4', selection: noviceSelection, color: TANK_PALETTE[3] },
     ],
   };
 }
@@ -243,8 +239,8 @@ export function buildMatchConfigPayload(
     },
     mode: {
       mode_id: draft.modeId,
-      ffa_num_rounds: clampInt(draft.ffaNumRounds, 1, 600, 10),
-      ffa_round_duration_sec: clampNumber(draft.ffaRoundDurationSec, 5, 600, 90),
+      ffa_num_rounds: clampInt(draft.ffaNumRounds, 1, 600, 5),
+      ffa_round_duration_sec: clampNumber(draft.ffaRoundDurationSec, 5, 600, 120),
       dm_duration_sec: clampNumber(draft.dmDurationSec, 5, 3600, 180),
     },
     participants,

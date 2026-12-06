@@ -169,7 +169,7 @@ class SimulationEngine:
         self.world.elapsed = 0.0
         self.world.round_over = False
         self.world.round_winner_id = None
-        self.world.sudden_death = False
+        self.world.final_showdown = False
         self.world.wall_blink = False
         self.world.wall_blink_timer = 0.0
         self.world.walls_dissolved = False
@@ -574,7 +574,7 @@ class SimulationEngine:
                 round_index=self.world.round_index,
                 elapsed=self.world.elapsed,
                 time_left=self.world.time_left,
-                sudden_death=self.world.sudden_death,
+                final_showdown=self.world.final_showdown,
                 wall_blink=self.world.wall_blink,
                 walls_dissolved=self.world.walls_dissolved,
                 round_over=True,
@@ -695,7 +695,7 @@ class SimulationEngine:
         # 4. Step active bullets
         self._step_bullets(dt)
 
-        # 5. Mode tick (DM respawns, FFA BFS flood + Sudden Death)
+        # 5. Mode tick (DM respawns, FFA BFS flood + FINAL SHOWDOWN)
         self.mode.on_tick(self.world, self.config, self.maze, dt, self)
 
         # 6. Check round end
@@ -718,7 +718,7 @@ class SimulationEngine:
             round_index=self.world.round_index,
             elapsed=self.world.elapsed,
             time_left=self.world.time_left,
-            sudden_death=self.world.sudden_death,
+            final_showdown=self.world.final_showdown,
             wall_blink=self.world.wall_blink,
             walls_dissolved=self.world.walls_dissolved,
             round_over=self.world.round_over,
@@ -837,7 +837,7 @@ class SimulationEngine:
             hazard_cells=list(self.world.hazard_cells),
             warning_cells=list(self.world.warning_cells),
             safe_center=self.world.safe_center,
-            sudden_death=self.world.sudden_death,
+            final_showdown=self.world.final_showdown,
             match=MatchView(
                 mode_id=self.world.mode_id,
                 round_index=self.world.round_index,
@@ -904,7 +904,7 @@ class SimulationEngine:
             "time_left": round(self.world.time_left, 3),
             "paused": paused,
             "speed": speed,
-            "sudden_death": self.world.sudden_death,
+            "final_showdown": self.world.final_showdown,
             "wall_blink": self.world.wall_blink,
             "walls_dissolved": self.world.walls_dissolved,
             "round_over": self.world.round_over,

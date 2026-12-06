@@ -264,7 +264,11 @@ class MasterBot(BaseBot):
                 gx, gy = chosen_pu.x, chosen_pu.y
             elif is_ffa:
                 late_flood = obs.match.time_left <= self.params.ffa_flood_window_sec + 4.0
-                if obs.sudden_death or obs.match.time_left <= self.params.ffa_sudden_death_window_sec + 2.0:
+                if (
+                    obs.final_showdown
+                    or obs.match.time_left
+                    <= self.params.ffa_final_showdown_window_sec + self.params.ffa_final_showdown_blink_sec
+                ):
                     gx, gy = primary.x, primary.y
                     ideal_dist = cs * 2.3
                 elif len(enemies) >= 2 and late_flood and primary_dist > cs * 3.0:

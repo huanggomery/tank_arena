@@ -276,7 +276,7 @@ export function ArenaCanvas({
         }
       }
 
-      // 3. Maze walls (handle sudden death wall_blink & walls_dissolved)
+      // 3. Maze walls (handle FINAL SHOWDOWN wall_blink & walls_dissolved)
       const wallsDissolved = stateData?.walls_dissolved ?? false;
       const wallBlink = stateData?.wall_blink ?? false;
       const blinkHideInner = wallBlink && Math.floor(elapsed * 8) % 2 === 0;

@@ -71,7 +71,7 @@ class ReplayRecorder:
             },
             "winner_id": None,
             "duration_sec": 0.0,
-            "sudden_death": False,
+            "final_showdown": False,
             "walls_dissolved": False,
             "keyframes": [],
             "events": [],
@@ -94,7 +94,7 @@ class ReplayRecorder:
     def _encode_full_frame(self, step: StepResult) -> list[Any]:
         snap = step.state_snapshot
         flags = (
-            (1 if step.sudden_death else 0)
+            (1 if step.final_showdown else 0)
             | (2 if snap.get("wall_blink") else 0)
             | (4 if step.walls_dissolved else 0)
             | (8 if step.round_over else 0)
@@ -200,7 +200,7 @@ class ReplayRecorder:
                 "tank_killed",
                 "laser_fired",
                 "powerup_picked",
-                "sudden_death_started",
+                "final_showdown_started",
                 "walls_dissolved",
                 "round_ended",
             }
@@ -237,7 +237,7 @@ class ReplayRecorder:
                 {
                     "tick": step.tick,
                     "elapsed": round(elapsed, 3),
-                    "sudden_death": step.sudden_death,
+                    "final_showdown": step.final_showdown,
                     "tanks": [_compact_tank_snapshot(t) for t in snap["tanks"]],
                     "bullets": [
                         {"id": b["id"], "owner_id": b["owner_id"], "x": b["x"], "y": b["y"], "vx": b["vx"], "vy": b["vy"]}
@@ -254,7 +254,7 @@ class ReplayRecorder:
                     "tick": step.tick,
                     "elapsed": round(elapsed, 3),
                     "time_left": round(step.time_left, 3),
-                    "sudden_death": step.sudden_death,
+                    "final_showdown": step.final_showdown,
                     "walls_dissolved": step.walls_dissolved,
                     "tanks": [_compact_tank_snapshot(t) for t in snap["tanks"]],
                     "bullet_count": len(snap["bullets"]),
@@ -270,7 +270,7 @@ class ReplayRecorder:
                 "tank_killed",
                 "laser_fired",
                 "powerup_picked",
-                "sudden_death_started",
+                "final_showdown_started",
                 "walls_dissolved",
                 "round_ended",
             }:
@@ -288,7 +288,7 @@ class ReplayRecorder:
                         "killer_id": ev.get("killer_id"),
                         "cause": ev.get("cause", "unknown"),
                         "source": ev.get("source", "unknown"),
-                        "sudden_death": step.sudden_death,
+                        "final_showdown": step.final_showdown,
                         "pre_death_keyframes": pre_frames,
                     }
                 )
@@ -296,7 +296,7 @@ class ReplayRecorder:
         if step.round_over:
             self._cur_round["winner_id"] = step.round_winner_id
             self._cur_round["duration_sec"] = round(elapsed, 3)
-            self._cur_round["sudden_death"] = step.sudden_death
+            self._cur_round["final_showdown"] = step.final_showdown
             self._cur_round["walls_dissolved"] = step.walls_dissolved
             self.rounds.append(self._cur_round)
             self._cur_round = None

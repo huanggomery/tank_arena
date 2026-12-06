@@ -237,7 +237,7 @@ def assert_valid_ws_state(frame: Mapping[str, Any]) -> None:
         "time_left",
         "paused",
         "speed",
-        "sudden_death",
+        "final_showdown",
         "wall_blink",
         "walls_dissolved",
         "tanks",
@@ -260,7 +260,7 @@ def assert_valid_ws_state(frame: Mapping[str, Any]) -> None:
         assert _is_finite_number(val) and float(val) >= 0.0, (
             f"WS state '{key}' must be finite >= 0, got {val!r}"
         )
-    for key in ("paused", "sudden_death", "wall_blink", "walls_dissolved"):
+    for key in ("paused", "final_showdown", "wall_blink", "walls_dissolved"):
         assert isinstance(frame[key], bool), (
             f"WS state '{key}' must be bool, got {frame[key]!r}"
         )
