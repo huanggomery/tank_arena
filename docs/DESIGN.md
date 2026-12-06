@@ -8,7 +8,7 @@ Tank Arena 采用**确定性仿真内核与表现层解耦**的分层架构：
    - 仅依赖标准库、`numpy` 与 `pydantic`，严禁引入 `fastapi`、`uvicorn`、`asyncio` 或系统墙钟时间，确保相同配置与 `seed` 下多端/无头回放结果完全一致。
    - 以固定 `dt = 1/60` 秒（60Hz）步进，所有计时（冷却、装填、无敌、道具、毒圈、加时）均基于仿真步数推进。
 2. **可扩展规则层 (`modes/` & `powerups/`)**
-   - **道具注册表 (`PowerUpRegistry`)**：区分 `weapon`（武器槽互斥替换）与 `buff`（增益槽可共存），通过 `on_pickup`、`on_fire`、`on_before_damage`、`on_tick` 生命周期钩子接入内核。
+   - **道具注册表 (`PowerUpRegistry`)**：区分 `weapon`（武器槽互斥替换）与 `buff`（增益槽可共存）；拾取后存入 1 格道具栏（最多保留 `20s`），由玩家/Bot 通过 `Action.use_item` 主动调用 `on_activate` 触发，并通过 `on_fire`、`on_before_damage`、`on_tick` 生命周期钩子接入内核。
    - **模式注册表 (`ModeRegistry`)**：通过 `on_match_start`、`on_round_start`、`on_tank_killed`、`on_tick`、`check_round_end`、`compute_standings` 与声明式 `scoreboard_schema()` 驱动前后端计分与排名。
 3. **Bot 沙箱与 SDK (`sdk/` & `controllers/`)**
    - `Observation` 使用只读视图模型向 Bot 暴露当前迷宫、坦克、子弹、道具与安全区信息。
@@ -31,7 +31,7 @@ Tank Arena 采用**确定性仿真内核与表现层解耦**的分层架构：
   - 毒圈按固定图距离阈值由外向内收缩，使得任意时刻安全区 `{v | dist(safe_center, v) <= D}` 在数学上严格保持单连通，绝不会将玩家孤立在死胡同孤岛中。
 
 ### 2.2 物理碰撞与连续反弹 (`core/geometry.py`)
-- **坦克运动学**：支持前进、倒车与原地转向，与墙体碰撞采用多轮平滑滑墙松弛（`wall_slide_iterations`），保证贴墙移动不卡顿。
+- **坦克运动学**：支持带线性加减速惯性的前进、倒车与原地转向，与墙体碰撞采用多轮平滑滑墙松弛（`wall_slide_iterations`），保证贴墙移动不卡顿。
 - **子弹连续碰撞检测 (Swept CCD)**：
   - 子弹单步内可能高速穿过角落或多次撞墙，采用分段射线求交与镜面反射（`step_bullet_ccd`），避免高速穿墙与穿模。
   - 枪口出膛预追踪（`trace_muzzle_spawn`）处理贴脸射击与贴墙反射出膛。
@@ -50,8 +50,8 @@ Tank Arena 采用**确定性仿真内核与表现层解耦**的分层架构：
 ## 3. 当前已实现状态（Phase 1）
 
 - [x] 确定性 60Hz 仿真引擎、DFS 环路迷宫、Swept CCD 反弹物理、最远点出生采样
-- [x] `free_for_all`（多小局 + BFS 缩圈 + FINAL SHOWDOWN）与 `deathmatch`（限时无限复活）
-- [x] 可插拔道具：`rapid_fire`、`shield`、`laser`
+- [x] `free_for_all`（多小局 + 4 波 BFS 缩圈 + FINAL SHOWDOWN 安全区围墙与狂暴）与 `deathmatch`（限时无限复活）
+- [x] 可插拔道具（1 格道具栏主动触发）：`shotgun`、`shield`、`laser`
 - [x] Bot SDK、3 个内置基线 Bot、`arena-cli init-contestant` 脚手架与 `15ms` 熔断沙箱
 - [x] FastAPI + WebSocket 实时服务端、60Hz gzip 全帧录制与删除接口
 - [x] Web 前端：主界面、模式配置、通用配置与双人自定义键位、实时战场渲染、赛后数据总览、回放中心与逐帧播放器
