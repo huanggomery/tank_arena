@@ -92,11 +92,13 @@ def test_config_and_worldstate_defaults() -> None:
     assert phys.pickup_radius == 24.0
     assert phys.forward_speed == 150.0
     assert phys.backward_speed == 100.0
+    assert phys.acceleration == 900.0
+    assert phys.deceleration == 1100.0
     assert phys.turn_speed == 3.4
-    assert phys.bullet_speed == 260.0
-    assert phys.max_ammo == 5
+    assert phys.bullet_speed == 340.0
+    assert phys.max_ammo == 7
     assert phys.fire_cooldown == 0.2
-    assert phys.ammo_refill_interval == 1.2
+    assert phys.ammo_refill_interval == 0.9
     assert phys.bullet_lifetime == 6.0
     assert phys.bullet_max_bounces == 6
     assert phys.self_damage_grace == 0.15

@@ -17,7 +17,7 @@ export const FALLBACK_MODES: ModeMeta[] = [
 ];
 
 export const FALLBACK_POWERUPS: PowerUpMeta[] = [
-  { id: 'rapid_fire', display_name: '速射炮', slot: 'weapon' },
+  { id: 'shotgun', display_name: '霰弹', slot: 'weapon' },
   { id: 'shield', display_name: '保护罩', slot: 'buff' },
   { id: 'laser', display_name: '激光', slot: 'weapon' },
 ];
@@ -66,11 +66,13 @@ export async function createMatch(
   config: MatchConfigPayload,
   options?: { seed?: number; saveReplay?: boolean },
 ): Promise<CreateMatchResponse> {
-  const body = {
+  const body: Record<string, unknown> = {
     config,
-    seed: options?.seed ?? 0,
     save_replay: options?.saveReplay ?? true,
   };
+  if (options?.seed !== undefined) {
+    body.seed = options.seed;
+  }
   const res = await fetch('/api/matches', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -10,15 +10,17 @@
 # --- 坦克移动与转动速度 ---
 forward_speed = 150.0       # 坦克前进速度 (px/s)
 backward_speed = 100.0      # 坦克后退速度 (px/s)
+acceleration = 900.0        # 坦克线性加速度 (px/s^2, 0 表示无惯性)
+deceleration = 1100.0       # 坦克线性减速度/制动力 (px/s^2, 0 表示无惯性)
 turn_speed = 3.4            # 坦克转动角速度 (rad/s)
 
 # --- 子弹与弹药参数 ---
-bullet_speed = 260.0        # 子弹飞行速度 (px/s)
+bullet_speed = 340.0        # 子弹飞行速度 (px/s)
 bullet_lifetime = 6.0       # 子弹生命长度 / 最大存活时间 (s)
 bullet_max_bounces = 6      # 子弹最大墙面反弹次数
-max_ammo = 5                # 坦克最大子弹数 / 弹匣容量
+max_ammo = 7                # 坦克最大子弹数 / 弹匣容量
 fire_cooldown = 0.2         # 发射间隔 / 射击冷却时间 (s)
-ammo_refill_interval = 1.2  # 子弹自动填充时间 (s/发)
+ammo_refill_interval = 0.9  # 子弹自动填充时间 (s/发)
 
 # --- 其他物理与碰撞判定 ---
 dt = 0.016666666666666666   # 固定仿真步长 (s, 默认 1/60s = 60Hz)
@@ -48,41 +50,43 @@ first_spawn_delay = 5.0               # 每局开局后首次刷新道具的延�
 spawn_interval = 10.0                 # 道具刷新间隔 (s)
 max_on_map = 3                        # 场上同时存在的最大道具数量
 min_spawn_tank_distance_cells = 1.5   # 道具刷新点距任意坦克的最小距离 (格)
+inventory_ttl = 20.0                  # 道具栏中物品最大保留时间 (s)
 
-[powerups.rapid_fire]
-# 速射炮（武器槽）
-enabled = true              # 是否启用速射炮道具
-duration = 7.0              # 武器持续保留时间 (s)
-burst_count = 5             # 单发弹药连射子弹数
-burst_interval = 0.06       # 连射每发间隔 (s)
+[powerups.shotgun]
+# 霰弹（主动触发，武器槽）
+enabled = true              # 是否启用霰弹道具
+duration = 5.0              # 触发后散射持续时间 (s)
+pellet_count = 3            # 单次发射扇形子弹数
+spread_angle_deg = 24.0     # 扇形总散射角度 (度)
 
 [powerups.shield]
-# 保护罩（增益槽，可与武器共存，不免疫毒圈）
+# 保护罩（主动触发，增益槽，不免疫毒圈）
 enabled = true              # 是否启用保护罩道具
-duration = 7.0              # 护盾持续时间 (s)
-max_hits = 3                # 护盾可抵挡伤害次数
+duration = 5.0              # 触发后护盾持续时间 (s)
+max_hits = 1                # 护盾可抵挡伤害次数
 
 [powerups.laser]
-# 激光（武器槽）
+# 激光（主动触发，触发后立刻蓄力发射）
 enabled = true              # 是否启用激光道具
-duration = 7.0              # 武器持续保留时间 (s)
-charges = 1                 # 可发射次数
+charges = 1                 # 单次触发发射次数
 max_length_cells = 12.0     # 激光最大射程 (格)
 max_bounces = 5             # 激光最大折反射次数
 flash_duration = 0.25       # 激光视觉闪烁持续时间 (s)
-charge_duration = 0.3       # 激光发射前蓄力时间 (s, 蓄力期间坦克停驻并显示引导线，0 表示瞬发)
+charge_duration = 0.15      # 激光触发后蓄力时间 (s, 蓄力期间坦克停驻并显示引导线，0 表示瞬发)
 
 [mode]
 mode_id = "free_for_all"    # 默认模式: "free_for_all" | "deathmatch"
 
 # --- 大乱斗 (Free-For-All) 缩圈与 FINAL SHOWDOWN 参数 ---
-ffa_flood_window_sec = 40.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
+ffa_flood_window_sec = 60.0       # 回合倒计时剩余多少秒时开始缩圈 (s)
 ffa_flood_warning_sec = 8.0       # 每层缩圈黄框预警持续时间 (s)
-ffa_flood_wave_safe_ratios = [0.70, 0.40, 0.20]  # 逐波缩圈保留的安全区面积比例（为空则使用默认值 [0.70, 0.50, 0.30]）
+ffa_flood_wave_safe_ratios = [0.70, 0.40, 0.20, 0.10]  # 逐波缩圈保留的安全区面积比例
 ffa_poison_tick_interval = 0.5    # 毒圈持续伤害触发间隔 (s)
 ffa_poison_damage = 1             # 每次毒圈造成的伤害值
-ffa_final_showdown_window_sec = 10.0 # 回合倒计时剩余多少秒时溶解内墙并正式进入 FINAL SHOWDOWN (s，不增加额外时长)
-ffa_final_showdown_blink_sec = 2.0  # FINAL SHOWDOWN 开始前提前多久开始内墙闪烁预警 (s，默认剩余 12s 开始闪烁，10s 溶解进入决战)
+ffa_final_showdown_window_sec = 10.0 # 回合倒计时剩余多少秒时溶解内墙、生成安全区围墙并进入 FINAL SHOWDOWN 狂暴 (s)
+ffa_final_showdown_blink_sec = 2.0  # FINAL SHOWDOWN 开始前提前多久开始内墙闪烁预警 (s)
+ffa_final_showdown_bullet_speed_mult = 1.3 # FINAL SHOWDOWN 狂暴子弹速度倍率 (+30%)
+ffa_final_showdown_refill_mult = 0.5       # FINAL SHOWDOWN 狂暴弹药装填间隔倍率 (减半)
 
 # --- 大乱斗常规与计分参数 ---
 ffa_num_rounds = 5                # 默认小局数

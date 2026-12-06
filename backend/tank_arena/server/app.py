@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import secrets
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -74,14 +75,17 @@ def create_app(
         try:
             if "config" in body and isinstance(body["config"], dict):
                 config_overrides: dict[str, Any] = body["config"]
-                raw_seed = body.get("seed", 0)
-                seed = int(raw_seed) if raw_seed is not None else 0
+                raw_seed = body.get("seed")
+                fixed_seed = raw_seed is not None
+                seed = int(raw_seed) if fixed_seed else secrets.randbelow(2**31 - 1)
                 save_replay = bool(body.get("save_replay", True))
             else:
                 config_overrides = {
                     k: v for k, v in body.items() if k not in ("seed", "save_replay")
                 }
-                seed = int(body.get("seed", 0)) if isinstance(body.get("seed"), int) else 0
+                raw_seed = body.get("seed")
+                fixed_seed = isinstance(raw_seed, int) and not isinstance(raw_seed, bool)
+                seed = int(raw_seed) if fixed_seed else secrets.randbelow(2**31 - 1)
                 save_replay = bool(body.get("save_replay", True))
 
             cfg = load_match_config(
@@ -90,7 +94,11 @@ def create_app(
                 config_path=app.state.config_path,
             )
             session = MatchSession(
-                config=cfg, seed=seed, repo_root=root, save_replay=save_replay
+                config=cfg,
+                seed=seed,
+                repo_root=root,
+                save_replay=save_replay,
+                fixed_seed=fixed_seed,
             )
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=exc.errors()) from exc
@@ -101,6 +109,7 @@ def create_app(
         return {
             "match_id": session.match_id,
             "ws_url": f"/ws/matches/{session.match_id}",
+            "seed": session.seed,
             "config": session.engine.config.model_dump(),
         }
 
@@ -234,6 +243,7 @@ def create_app(
                         move=int(msg.get("move", 0)),
                         turn=int(msg.get("turn", 0)),
                         fire=bool(msg.get("fire", False)),
+                        use_item=bool(msg.get("use_item", False)),
                     )
                 elif msg_type == "control":
                     session.apply_control(msg)

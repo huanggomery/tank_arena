@@ -9,6 +9,7 @@ import type {
   ReplayFramesPayload,
   StandingDto,
   TankDto,
+  WallSegment,
   WsStateFrame,
 } from '../types/arena';
 import { formatClock } from '../utils/canvasMath';
@@ -64,7 +65,9 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
     let curPowerups: PowerUpDto[] = [];
     let curHazards: Array<[number, number]> = [];
     let curWarnings: Array<[number, number]> = [];
+    let curShowdownWalls: WallSegment[] = [];
     let lastRoundElapsed = 0;
+    const invTtl = payload.inventory_ttl ?? 20;
 
     for (const f of r.frames) {
       const [
@@ -98,6 +101,8 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
         const p = participants[idx];
         const weaponId = t[6];
         const shieldStacks = t[7];
+        const heldId = t[15] ?? null;
+        const heldRem = t[16] ?? 0;
         return {
           id: p?.id ?? `p${idx}`,
           name: p?.name ?? `P${idx + 1}`,
@@ -111,6 +116,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
           ammo: t[4],
           max_ammo: payload.max_ammo,
           alive: t[5] === 1,
+          held_item: heldId ? { id: heldId, remaining_time: heldRem, max_duration: invTtl } : null,
           active_weapon: weaponId ? { id: weaponId, remaining_time: 1 } : null,
           buffs: shieldStacks > 0 ? [{ id: 'shield', stacks: shieldStacks, remaining_time: 1 }] : [],
           kills: t[8],
@@ -171,6 +177,8 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
           rawMarkers.push({ frameIdx: index, kind: 'kill', title: '击杀' });
         } else if (ev.type === 'final_showdown_started') {
           rawMarkers.push({ frameIdx: index, kind: 'final_showdown', title: 'FINAL SHOWDOWN' });
+        } else if (ev.type === 'walls_dissolved' && Array.isArray(ev.showdown_walls)) {
+          curShowdownWalls = ev.showdown_walls as WallSegment[];
         }
       }
 
@@ -201,6 +209,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
         lasers,
         hazard_cells: curHazards,
         warning_cells: curWarnings,
+        showdown_walls: curShowdownWalls,
         events,
         standings,
       };

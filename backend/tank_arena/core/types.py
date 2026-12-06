@@ -29,6 +29,13 @@ class ActiveWeaponState:
 
 
 @dataclass
+class HeldItemState:
+    id: str
+    remaining_time: float
+    max_duration: float
+
+
+@dataclass
 class BuffState:
     id: str
     stacks: int
@@ -45,10 +52,11 @@ class TankState:
     x: float = 0.0
     y: float = 0.0
     angle: float = 0.0
+    speed: float = 0.0
     hp: int = 1
     max_hp: int = 1
-    ammo: int = 5
-    max_ammo: int = 5
+    ammo: int = 7
+    max_ammo: int = 7
     fire_cooldown: float = 0.0
     ammo_refill_timer: float = 0.0
     alive: bool = True
@@ -56,6 +64,7 @@ class TankState:
     respawn_timer: float = 0.0
     hit_flash_timer: float = 0.0
     poison_tick_timer: float = 0.0
+    held_item: HeldItemState | None = None
     active_weapon: ActiveWeaponState | None = None
     buffs: list[BuffState] = field(default_factory=list)
     kills: int = 0
@@ -144,6 +153,7 @@ class WorldState:
     rows: int
     cell_size: float
     walls: list[WallSegment] = field(default_factory=list)
+    showdown_walls: list[WallSegment] = field(default_factory=list)
     tanks: dict[str, TankState] = field(default_factory=dict)
     bullets: list[BulletState] = field(default_factory=list)
     powerups: list[PowerUpPickup] = field(default_factory=list)

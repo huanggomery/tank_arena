@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import secrets
 from typing import Any
 import uuid
 
@@ -22,10 +23,12 @@ class MatchSession:
         repo_root: Path | None = None,
         match_id: str | None = None,
         save_replay: bool = True,
+        fixed_seed: bool = False,
     ) -> None:
         self.repo_root = find_repo_root(repo_root)
         self.match_id = match_id or f"live_{uuid.uuid4().hex[:8]}"
         self.seed = seed
+        self._fixed_seed = fixed_seed
         self.save_replay = save_replay
         self.engine = SimulationEngine(config, seed=seed)
         self.recorder = ReplayRecorder(self.engine.config, seed=seed, match_id=self.match_id)
@@ -84,12 +87,24 @@ class MatchSession:
             "map": self.engine.get_map_info(),
         }
 
-    def set_human_input(self, player: str, move: int, turn: int, fire: bool) -> None:
+    def set_human_input(
+        self,
+        player: str,
+        move: int,
+        turn: int,
+        fire: bool,
+        use_item: bool = False,
+    ) -> None:
         if player not in ("p1", "p2"):
             return
         m = max(-1, min(1, int(move)))
         t = max(-1, min(1, int(turn)))
-        self.human_inputs[player] = Action(move=m, turn=t, fire=bool(fire))  # type: ignore[arg-type]
+        self.human_inputs[player] = Action(
+            move=m,
+            turn=t,
+            fire=bool(fire),
+            use_item=bool(use_item),
+        )  # type: ignore[arg-type]
 
     def apply_control(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = payload.get("action")
@@ -100,7 +115,10 @@ class MatchSession:
         elif action == "toggle_pause":
             self.paused = not self.paused
         elif action == "restart":
+            if not self._fixed_seed:
+                self.seed = secrets.randbelow(2**31 - 1)
             self.engine.reset(seed=self.seed)
+            self.recorder = ReplayRecorder(self.engine.config, seed=self.seed, match_id=self.match_id)
             self._replay_saved = False
             self._round_pause_ticks = 0
             self._load_bots()

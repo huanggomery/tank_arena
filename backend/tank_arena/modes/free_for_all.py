@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from typing import TYPE_CHECKING, Any
 
-from tank_arena.core.types import ScoreboardColumn
+from tank_arena.core.geometry import resolve_circle_walls
+from tank_arena.core.types import ScoreboardColumn, WallSegment
 
 from .base import BaseGameMode, ModeRegistry
 
@@ -52,6 +53,7 @@ class FreeForAllMode(BaseGameMode):
         world.wall_blink = False
         world.wall_blink_timer = 0.0
         world.walls_dissolved = False
+        world.showdown_walls = []
         world.hazard_cells = []
         world.warning_cells = []
         self._elim_counter = 0
@@ -138,6 +140,8 @@ class FreeForAllMode(BaseGameMode):
     ) -> None:
         victim.deaths += 1
         victim.respawn_timer = 0.0
+        victim.speed = 0.0
+        victim.held_item = None
         victim.active_weapon = None
         victim.buffs = []
 
@@ -228,6 +232,104 @@ class FreeForAllMode(BaseGameMode):
                 else:
                     tank.poison_tick_timer = 0.0
 
+    def _build_safe_zone_boundary_walls(
+        self,
+        maze: MazeData,
+        hazard_cells: list[tuple[int, int]],
+    ) -> list[WallSegment]:
+        """Build collinear-merged solid walls along the boundary between safe cells and hazard cells."""
+        if not hazard_cells:
+            return []
+        hazard_set = set(hazard_cells)
+        safe_set = {
+            (c, r)
+            for r in range(maze.rows)
+            for c in range(maze.cols)
+            if (c, r) not in hazard_set
+        }
+        if not safe_set:
+            return []
+
+        vertical_by_col: dict[int, set[int]] = defaultdict(set)
+        horizontal_by_row: dict[int, set[int]] = defaultdict(set)
+
+        for c, r in safe_set:
+            if c > 0 and (c - 1, r) in hazard_set:
+                vertical_by_col[c].add(r)
+            if c + 1 < maze.cols and (c + 1, r) in hazard_set:
+                vertical_by_col[c + 1].add(r)
+            if r > 0 and (c, r - 1) in hazard_set:
+                horizontal_by_row[r].add(c)
+            if r + 1 < maze.rows and (c, r + 1) in hazard_set:
+                horizontal_by_row[r + 1].add(c)
+
+        cs = maze.cell_size
+        walls: list[WallSegment] = []
+
+        for col in sorted(vertical_by_col):
+            rows_sorted = sorted(vertical_by_col[col])
+            start = prev = rows_sorted[0]
+            for r in rows_sorted[1:]:
+                if r == prev + 1:
+                    prev = r
+                else:
+                    wx = col * cs
+                    walls.append(
+                        WallSegment(
+                            x1=wx,
+                            y1=start * cs,
+                            x2=wx,
+                            y2=(prev + 1) * cs,
+                            is_inner=False,
+                            wall_type="solid",
+                        )
+                    )
+                    start = prev = r
+            wx = col * cs
+            walls.append(
+                WallSegment(
+                    x1=wx,
+                    y1=start * cs,
+                    x2=wx,
+                    y2=(prev + 1) * cs,
+                    is_inner=False,
+                    wall_type="solid",
+                )
+            )
+
+        for row in sorted(horizontal_by_row):
+            cols_sorted = sorted(horizontal_by_row[row])
+            start = prev = cols_sorted[0]
+            for c in cols_sorted[1:]:
+                if c == prev + 1:
+                    prev = c
+                else:
+                    wy = row * cs
+                    walls.append(
+                        WallSegment(
+                            x1=start * cs,
+                            y1=wy,
+                            x2=(prev + 1) * cs,
+                            y2=wy,
+                            is_inner=False,
+                            wall_type="solid",
+                        )
+                    )
+                    start = prev = c
+            wy = row * cs
+            walls.append(
+                WallSegment(
+                    x1=start * cs,
+                    y1=wy,
+                    x2=(prev + 1) * cs,
+                    y2=wy,
+                    is_inner=False,
+                    wall_type="solid",
+                )
+            )
+
+        return walls
+
     def on_tick(
         self,
         world: WorldState,
@@ -268,9 +370,48 @@ class FreeForAllMode(BaseGameMode):
             world.wall_blink_timer = 0.0
             engine.emit_event("final_showdown_started", tick=world.tick)
             if not world.walls_dissolved:
-                world.walls = [w for w in world.walls if not w.is_inner]
+                showdown_walls = self._build_safe_zone_boundary_walls(
+                    maze, world.hazard_cells
+                )
+                world.showdown_walls = showdown_walls
+                world.walls = [w for w in world.walls if not w.is_inner] + showdown_walls
                 world.walls_dissolved = True
-                engine.emit_event("walls_dissolved", tick=world.tick)
+
+                # Gently push any tank straddling a newly spawned boundary wall back into its cell
+                if showdown_walls:
+                    phys = config.physics
+                    for tank in world.tanks.values():
+                        if not tank.alive:
+                            continue
+                        cell = maze.world_to_cell(tank.x, tank.y)
+                        cx, cy = maze.cell_center(cell[0], cell[1])
+                        tank.x, tank.y = resolve_circle_walls(
+                            tank.x,
+                            tank.y,
+                            cx,
+                            cy,
+                            phys.tank_radius,
+                            world.walls,
+                            maze.width,
+                            maze.height,
+                            passes=phys.wall_slide_iterations,
+                        )
+
+                engine.emit_event(
+                    "walls_dissolved",
+                    tick=world.tick,
+                    showdown_walls=[
+                        {
+                            "x1": w.x1,
+                            "y1": w.y1,
+                            "x2": w.x2,
+                            "y2": w.y2,
+                            "is_inner": w.is_inner,
+                            "wall_type": w.wall_type,
+                        }
+                        for w in showdown_walls
+                    ],
+                )
 
     def check_round_end(
         self,

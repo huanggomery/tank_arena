@@ -14,23 +14,23 @@ if TYPE_CHECKING:
     from tank_arena.core.types import TankState, WorldState
 
 
-class RapidFirePowerUp(BasePowerUp):
-    item_id = "rapid_fire"
+class ShotgunPowerUp(BasePowerUp):
+    item_id = "shotgun"
     slot = "weapon"
-    display_name = "速射炮"
+    display_name = "霰弹"
 
     def is_enabled(self, cfg: PowerUpConfig) -> bool:
-        return cfg.rapid_fire.enabled
+        return cfg.shotgun.enabled
 
     def defaults(self, cfg: PowerUpConfig) -> dict[str, Any]:
         return {
-            "enabled": cfg.rapid_fire.enabled,
-            "duration": cfg.rapid_fire.duration,
-            "burst_count": cfg.rapid_fire.burst_count,
-            "burst_interval": cfg.rapid_fire.burst_interval,
+            "enabled": cfg.shotgun.enabled,
+            "duration": cfg.shotgun.duration,
+            "pellet_count": cfg.shotgun.pellet_count,
+            "spread_angle_deg": cfg.shotgun.spread_angle_deg,
         }
 
-    def on_pickup(
+    def on_activate(
         self,
         world: WorldState,
         tank: TankState,
@@ -39,10 +39,8 @@ class RapidFirePowerUp(BasePowerUp):
     ) -> None:
         tank.active_weapon = ActiveWeaponState(
             id=self.item_id,
-            remaining_time=cfg.rapid_fire.duration,
+            remaining_time=cfg.shotgun.duration,
             charges=None,
-            burst_remaining=0,
-            burst_timer=0.0,
         )
 
     def on_fire(
@@ -58,16 +56,23 @@ class RapidFirePowerUp(BasePowerUp):
         if weapon is None or weapon.id != self.item_id:
             return False
 
-        # Consume only 1 ammo for the entire burst
+        # Consume 1 ammo for the entire fan spread
         tank.ammo -= 1
-        engine.spawn_bullet_for_tank(tank)
-        remaining_shots = max(0, cfg.rapid_fire.burst_count - 1)
-        weapon.burst_remaining = remaining_shots
-        weapon.burst_timer = cfg.rapid_fire.burst_interval if remaining_shots > 0 else 0.0
-        tank.fire_cooldown = max(
-            engine.config.physics.fire_cooldown,
-            cfg.rapid_fire.burst_interval * cfg.rapid_fire.burst_count,
-        )
+        tank.fire_cooldown = engine.config.physics.fire_cooldown
+
+        count = max(1, int(cfg.shotgun.pellet_count))
+        spread_rad = math.radians(float(cfg.shotgun.spread_angle_deg))
+        if count == 1 or spread_rad <= 0.0:
+            offsets = [0.0] * count
+        else:
+            half = spread_rad * 0.5
+            step = spread_rad / (count - 1)
+            offsets = [-half + i * step for i in range(count)]
+
+        for offset in offsets:
+            if not tank.alive:
+                break
+            engine.spawn_bullet_for_tank(tank, angle_offset=offset)
         return True
 
     def on_tick(
@@ -82,18 +87,8 @@ class RapidFirePowerUp(BasePowerUp):
         if weapon is None or weapon.id != self.item_id:
             return
 
-        if weapon.burst_remaining > 0 and tank.alive:
-            weapon.burst_timer -= dt
-            while weapon.burst_remaining > 0 and weapon.burst_timer <= 1e-9:
-                engine.spawn_bullet_for_tank(tank)
-                weapon.burst_remaining -= 1
-                if weapon.burst_remaining > 0:
-                    weapon.burst_timer += cfg.rapid_fire.burst_interval
-                else:
-                    weapon.burst_timer = 0.0
-
         weapon.remaining_time -= dt
-        if weapon.remaining_time <= 0.0 and weapon.burst_remaining <= 0:
+        if weapon.remaining_time <= 0.0:
             self.on_expire(world, tank, engine)
             tank.active_weapon = None
 
@@ -121,7 +116,7 @@ class ShieldPowerUp(BasePowerUp):
             "max_hits": cfg.shield.max_hits,
         }
 
-    def on_pickup(
+    def on_activate(
         self,
         world: WorldState,
         tank: TankState,
@@ -208,25 +203,11 @@ class LaserPowerUp(BasePowerUp):
     def defaults(self, cfg: PowerUpConfig) -> dict[str, Any]:
         return {
             "enabled": cfg.laser.enabled,
-            "duration": cfg.laser.duration,
             "charges": cfg.laser.charges,
             "max_length_cells": cfg.laser.max_length_cells,
             "max_bounces": cfg.laser.max_bounces,
             "charge_duration": cfg.laser.charge_duration,
         }
-
-    def on_pickup(
-        self,
-        world: WorldState,
-        tank: TankState,
-        cfg: PowerUpConfig,
-        engine: SimulationEngine,
-    ) -> None:
-        tank.active_weapon = ActiveWeaponState(
-            id=self.item_id,
-            remaining_time=cfg.laser.duration,
-            charges=cfg.laser.charges,
-        )
 
     def _trace_guide_points(
         self,
@@ -322,6 +303,40 @@ class LaserPowerUp(BasePowerUp):
         else:
             weapon.charges = charges
 
+    def on_activate(
+        self,
+        world: WorldState,
+        tank: TankState,
+        cfg: PowerUpConfig,
+        engine: SimulationEngine,
+    ) -> None:
+        if tank.invuln_timer > 0.0:
+            tank.invuln_timer = 0.0
+        tank.speed = 0.0
+
+        charge_dur = cfg.laser.charge_duration
+        weapon = ActiveWeaponState(
+            id=self.item_id,
+            remaining_time=max(charge_dur, 0.0),
+            charges=cfg.laser.charges,
+            charge_timer=charge_dur if charge_dur > 0.0 else 0.0,
+            charge_duration=charge_dur if charge_dur > 0.0 else 0.0,
+            charge_just_started=charge_dur > 0.0,
+        )
+        tank.active_weapon = weapon
+
+        if charge_dur <= 0.0:
+            self._fire_laser_beam(world, tank, cfg, engine)
+            return
+
+        weapon.aim_points = self._trace_guide_points(world, tank, cfg)
+        engine.emit_event(
+            "laser_charging",
+            shooter_id=tank.id,
+            duration=charge_dur,
+            points=weapon.aim_points,
+        )
+
     def on_fire(
         self,
         world: WorldState,
@@ -329,29 +344,11 @@ class LaserPowerUp(BasePowerUp):
         cfg: PowerUpConfig,
         engine: SimulationEngine,
     ) -> bool:
-        if tank.fire_cooldown > 0.0:
-            return True
+        # While laser is charging, suppress normal bullet firing
         weapon = tank.active_weapon
-        if weapon is None or weapon.id != self.item_id:
-            return False
-        if weapon.charge_timer > 0.0:
+        if weapon is not None and weapon.id == self.item_id and weapon.charge_timer > 0.0:
             return True
-
-        if cfg.laser.charge_duration <= 0.0:
-            self._fire_laser_beam(world, tank, cfg, engine)
-            return True
-
-        weapon.charge_duration = cfg.laser.charge_duration
-        weapon.charge_timer = cfg.laser.charge_duration
-        weapon.charge_just_started = True
-        weapon.aim_points = self._trace_guide_points(world, tank, cfg)
-        engine.emit_event(
-            "laser_charging",
-            shooter_id=tank.id,
-            duration=cfg.laser.charge_duration,
-            points=weapon.aim_points,
-        )
-        return True
+        return False
 
     def on_tick(
         self,
@@ -377,6 +374,7 @@ class LaserPowerUp(BasePowerUp):
                 weapon.aim_points = self._trace_guide_points(world, tank, cfg)
                 return
             weapon.charge_timer -= dt
+            weapon.remaining_time = max(0.0, weapon.charge_timer)
             if weapon.charge_timer <= 1e-9:
                 weapon.charge_timer = 0.0
                 weapon.charge_duration = 0.0
@@ -386,10 +384,9 @@ class LaserPowerUp(BasePowerUp):
                 weapon.aim_points = self._trace_guide_points(world, tank, cfg)
             return
 
-        weapon.remaining_time -= dt
-        if weapon.remaining_time <= 0.0:
-            self.on_expire(world, tank, engine)
-            tank.active_weapon = None
+        # Safety cleanup if laser active_weapon ever has no active charge
+        self.on_expire(world, tank, engine)
+        tank.active_weapon = None
 
     def on_expire(
         self,
@@ -401,7 +398,7 @@ class LaserPowerUp(BasePowerUp):
 
 
 def register_builtin_powerups() -> None:
-    PowerUpRegistry.register(RapidFirePowerUp())
+    PowerUpRegistry.register(ShotgunPowerUp())
     PowerUpRegistry.register(ShieldPowerUp())
     PowerUpRegistry.register(LaserPowerUp())
 

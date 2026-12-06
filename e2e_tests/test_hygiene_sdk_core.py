@@ -244,6 +244,7 @@ def test_sdk_exports_and_alias_identity() -> None:
         "BaseBot",
         "BuffView",
         "BulletView",
+        "HeldItemView",
         "MapInfoView",
         "MatchView",
         "Observation",
@@ -594,11 +595,13 @@ def test_physics_config_default_constants() -> None:
     assert cfg.pickup_radius == 24.0
     assert cfg.forward_speed == 150.0
     assert cfg.backward_speed == 100.0
+    assert cfg.acceleration == 900.0
+    assert cfg.deceleration == 1100.0
     assert cfg.turn_speed == 3.4
-    assert cfg.bullet_speed == 260.0
-    assert cfg.max_ammo == 5
+    assert cfg.bullet_speed == 340.0
+    assert cfg.max_ammo == 7
     assert cfg.fire_cooldown == 0.2
-    assert cfg.ammo_refill_interval == 1.2
+    assert cfg.ammo_refill_interval == 0.9
     assert cfg.bullet_lifetime == 6.0
     assert cfg.bullet_max_bounces == 6
     assert cfg.self_damage_enabled is True
@@ -635,16 +638,16 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert pu.first_spawn_delay == 5.0
     assert pu.spawn_interval == 10.0
     assert pu.max_on_map == 3
-    assert pu.rapid_fire.duration == 7.0
-    assert pu.rapid_fire.burst_count == 5
-    assert pu.rapid_fire.burst_interval == 0.06
-    assert pu.shield.duration == 7.0
-    assert pu.shield.max_hits == 3
-    assert pu.laser.duration == 7.0
+    assert pu.inventory_ttl == 20.0
+    assert pu.shotgun.duration == 5.0
+    assert pu.shotgun.pellet_count == 3
+    assert pu.shotgun.spread_angle_deg == 24.0
+    assert pu.shield.duration == 5.0
+    assert pu.shield.max_hits == 1
     assert pu.laser.charges == 1
     assert pu.laser.max_length_cells == 12.0
     assert pu.laser.max_bounces == 5
-    assert pu.laser.charge_duration == 0.3
+    assert pu.laser.charge_duration == 0.15
 
     mode = ModeConfig()
     assert mode.mode_id == "free_for_all"
@@ -657,10 +660,12 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert mode.ffa_kill_weight == 1.0
     assert mode.ffa_placement_points == {}
     assert mode.ffa_suicide_weight == 0.0
-    assert mode.ffa_flood_window_sec == 40.0
+    assert mode.ffa_flood_window_sec == 60.0
     assert mode.ffa_flood_warning_sec == 8.0
     assert mode.ffa_final_showdown_window_sec == 10.0
-    assert mode.ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
+    assert mode.ffa_final_showdown_bullet_speed_mult == 1.3
+    assert mode.ffa_final_showdown_refill_mult == 0.5
+    assert mode.ffa_flood_wave_safe_ratios == [0.70, 0.40, 0.20, 0.10]
 
 
 @pytest.mark.tier1
@@ -825,7 +830,7 @@ def test_mode_and_powerup_config_validation_bounds() -> None:
     assert ModeConfig(dm_duration_sec=5.0, ffa_num_rounds=1, ffa_round_duration_sec=5.0).ffa_num_rounds == 1
     assert ModeConfig(dm_duration_sec=3600.0, ffa_num_rounds=600, ffa_round_duration_sec=600.0).ffa_num_rounds == 600
     assert ModeConfig(ffa_flood_wave_safe_ratios=[1.0]).ffa_flood_wave_safe_ratios == [1.0]
-    assert ModeConfig(ffa_flood_wave_safe_ratios=[]).ffa_flood_wave_safe_ratios == [0.70, 0.50, 0.30]
+    assert ModeConfig(ffa_flood_wave_safe_ratios=[]).ffa_flood_wave_safe_ratios == [0.70, 0.40, 0.20, 0.10]
     assert PowerUpConfig(max_on_map=0, first_spawn_delay=0.0).max_on_map == 0
 
     for kwargs in (

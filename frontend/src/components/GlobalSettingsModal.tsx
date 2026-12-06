@@ -69,6 +69,12 @@ export function GlobalSettingsModal({
                     {prettyKey(keyBindings.p1.fire)}
                   </span>
                 </div>
+                <div className="flex justify-between font-mono text-zinc-600">
+                  <span>使用道具</span>
+                  <span className="font-bold text-zinc-900">
+                    {prettyKey(keyBindings.p1.useItem)}
+                  </span>
+                </div>
               </div>
 
               <div className="p-3 rounded-lg bg-zinc-50 border border-[#d4d4d8] space-y-1.5">
@@ -87,6 +93,12 @@ export function GlobalSettingsModal({
                   <span>开火</span>
                   <span className="font-bold text-zinc-900">
                     {prettyKey(keyBindings.p2.fire)}
+                  </span>
+                </div>
+                <div className="flex justify-between font-mono text-zinc-600">
+                  <span>使用道具</span>
+                  <span className="font-bold text-zinc-900">
+                    {prettyKey(keyBindings.p2.useItem)}
                   </span>
                 </div>
               </div>

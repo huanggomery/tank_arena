@@ -13,8 +13,9 @@ from ._combat import (
     effective_hp,
     get_enemies,
     has_laser_ready,
-    has_rapid_fire,
+    has_shotgun,
     is_charging_laser,
+    should_activate_held_item,
     solve_best_bullet_shot,
     solve_best_laser_shot,
 )
@@ -75,7 +76,7 @@ class ExpertBot(BaseBot):
         want_fire = False
         laser_ready = has_laser_ready(obs)
 
-        if can_fire_now(obs) and non_invuln:
+        if non_invuln and (can_fire_now(obs) or laser_ready):
             if laser_ready:
                 local_w = self.nav.local_walls(me.x, me.y, cs * 1.5)
                 safe_to_charge = (not in_danger) and self.predictor.is_stationary_safe(
@@ -91,8 +92,8 @@ class ExpertBot(BaseBot):
                     obs, self.nav, self.params, non_invuln, allow_bounces=False, deadline=deadline
                 )
                 if shot is not None and safe_to_charge and abs(wrap_angle(shot.angle - me.angle)) < 0.075:
-                    return Action(move=0, turn=0, fire=True)
-            else:
+                    return Action(move=0, turn=0, fire=False, use_item=True)
+            elif can_fire_now(obs):
                 snap = check_current_aim_bullet_hit(
                     obs,
                     self.nav,
@@ -121,6 +122,15 @@ class ExpertBot(BaseBot):
                     )
                     if shot is not None and abs(wrap_angle(shot.angle - me.angle)) < 0.095:
                         want_fire = True
+
+        want_use_item = should_activate_held_item(
+            obs,
+            self.nav,
+            self.params,
+            enemies,
+            under_threat=(threat.immediate_danger or bool(threat.laser_threats)),
+            has_shot_opportunity=want_fire,
+        )
 
         # 3. Navigation goal
         if in_danger:
@@ -177,7 +187,7 @@ class ExpertBot(BaseBot):
                 hazard_cells=hazard,
                 warning_cells=warning,
             )
-            return Action(move=move, turn=turn, fire=want_fire)  # type: ignore[arg-type]
+            return Action(move=move, turn=turn, fire=want_fire, use_item=want_use_item)  # type: ignore[arg-type]
 
         # 5. Aim & fire
         if shot is not None and not in_danger:
@@ -189,10 +199,10 @@ class ExpertBot(BaseBot):
                 ed = math.hypot(target_e.x - me.x, target_e.y - me.y)
                 if ed > cs * 2.4 and abs(diff) < 0.45 and shot.is_direct:
                     move = 1
-                elif ed < cs * 0.9 and abs(diff) < 0.5 and not has_rapid_fire(obs):
+                elif ed < cs * 0.9 and abs(diff) < 0.5 and not has_shotgun(obs):
                     move = -1
-            return Action(move=move, turn=turn, fire=want_fire)  # type: ignore[arg-type]
+            return Action(move=move, turn=turn, fire=want_fire, use_item=want_use_item)  # type: ignore[arg-type]
 
         # 6. Smooth chase
         move, turn = steer_to_point(me.x, me.y, me.angle, wx, wy, allow_reverse=True)
-        return Action(move=move, turn=turn, fire=want_fire)  # type: ignore[arg-type]
+        return Action(move=move, turn=turn, fire=want_fire, use_item=want_use_item)  # type: ignore[arg-type]

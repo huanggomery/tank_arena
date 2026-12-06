@@ -95,7 +95,7 @@ def test_headless_match_writes_replay_json() -> None:
         r_frames = client.get(f"/api/replays/{mid}/frames")
         assert r_frames.status_code == 200
         fdata = r_frames.json()
-        assert fdata["version"] == 1
+        assert fdata["version"] == 2
         assert len(fdata["rounds"]) == 2
         assert len(fdata["rounds"][0]["frames"]) > 0
         assert len(fdata["rounds"][0]["map"]["walls"]) > 0
@@ -418,7 +418,7 @@ def test_fastapi_rest_and_websocket_integration() -> None:
     r_pu = client.get("/api/powerups")
     assert r_pu.status_code == 200
     pu_ids = {p["id"] for p in r_pu.json()["powerups"]}
-    assert {"rapid_fire", "shield", "laser"}.issubset(pu_ids)
+    assert {"shotgun", "shield", "laser"}.issubset(pu_ids)
 
     r_bots = client.get("/api/bots")
     assert r_bots.status_code == 200
@@ -447,8 +447,8 @@ def test_fastapi_rest_and_websocket_integration() -> None:
         assert init_msg["match_id"] == match_id
         assert init_msg["map"]["cols"] == 10
 
-        ws.send_json({"type": "input", "player": "p1", "move": 1, "turn": 0, "fire": True})
-        ws.send_json({"type": "input", "player": "p2", "move": 0, "turn": 1, "fire": False})
+        ws.send_json({"type": "input", "player": "p1", "move": 1, "turn": 0, "fire": True, "use_item": True})
+        ws.send_json({"type": "input", "player": "p2", "move": 0, "turn": 1, "fire": False, "use_item": False})
         ws.send_json({"type": "control", "action": "pause"})
         state_msg = ws.receive_json()
         assert state_msg["type"] == "state"
@@ -529,11 +529,11 @@ first_spawn_delay = 2.0
 spawn_interval = 6.0
 max_on_map = 5
 
-[powerups.rapid_fire]
+[powerups.shotgun]
 enabled = true
 duration = 12.0
-burst_count = 7
-burst_interval = 0.04
+pellet_count = 5
+spread_angle_deg = 32.0
 
 [powerups.laser]
 charge_duration = 0.45
@@ -560,7 +560,8 @@ ffa_final_showdown_blink_sec = 1.5
     assert loaded.physics.fire_cooldown == 0.15
     assert loaded.physics.ammo_refill_interval == 0.9
     assert loaded.powerups.enabled is False
-    assert loaded.powerups.rapid_fire.duration == 12.0
+    assert loaded.powerups.shotgun.duration == 12.0
+    assert loaded.powerups.shotgun.pellet_count == 5
     assert loaded.powerups.laser.charge_duration == 0.45
     assert loaded.mode.ffa_flood_window_sec == 30.0
     assert loaded.mode.ffa_flood_warning_sec == 3.5
@@ -584,8 +585,8 @@ ffa_final_showdown_blink_sec = 1.5
     r_pu = client.get("/api/powerups")
     assert r_pu.status_code == 200
     pu_by_id = {p["id"]: p for p in r_pu.json()["powerups"]}
-    assert pu_by_id["rapid_fire"]["defaults"]["duration"] == 12.0
-    assert pu_by_id["rapid_fire"]["defaults"]["burst_count"] == 7
+    assert pu_by_id["shotgun"]["defaults"]["duration"] == 12.0
+    assert pu_by_id["shotgun"]["defaults"]["pellet_count"] == 5
 
     # Partial UI payload should merge onto custom_toml without clobbering infrequent fields
     r_match = client.post(
@@ -673,4 +674,48 @@ def test_three_tier_builtin_baselines_discovery_aliases_and_runtime() -> None:
         for pid, stats in res["bot_errors"].items():
             assert stats["timeout_count"] == 0, f"{pid} timed out in {mode_id}"
             assert stats["error_count"] == 0, f"{pid} errored in {mode_id}: {stats}"
+
+
+def test_api_match_random_seed_and_restart_variation() -> None:
+    repo_root = find_repo_root()
+    app = create_app(repo_root=repo_root)
+    client = TestClient(app)
+
+    base_config = {
+        "maze": {"map_size": "small"},
+        "mode": {"mode_id": "free_for_all", "ffa_num_rounds": 1, "ffa_round_duration_sec": 30},
+        "participants": [
+            {"id": "b1", "name": "新手", "role": "bot", "color": "#dc2626", "bot_id": "baseline_novice"},
+            {"id": "b2", "name": "专家", "role": "bot", "color": "#2563eb", "bot_id": "baseline_expert"},
+        ],
+    }
+
+    r1 = client.post("/api/matches", json={"config": base_config, "save_replay": False})
+    r2 = client.post("/api/matches", json={"config": base_config, "save_replay": False})
+    assert r1.status_code == 200 and r2.status_code == 200
+    m1 = r1.json()
+    m2 = r2.json()
+    assert m1["seed"] != m2["seed"]
+
+    s1 = app.state.sessions[m1["match_id"]]
+    s2 = app.state.sessions[m2["match_id"]]
+    assert s1.engine.get_map_info()["walls"] != s2.engine.get_map_info()["walls"]
+
+    # Restarting an unseeded match picks a fresh random seed and map
+    seed_before = s1.seed
+    walls_before = s1.engine.get_map_info()["walls"]
+    r_restart = client.post(f"/api/matches/{m1['match_id']}/control", json={"action": "restart"})
+    assert r_restart.status_code == 200
+    assert s1.seed != seed_before
+    assert s1.engine.get_map_info()["walls"] != walls_before
+
+    # Explicit seed remains strictly deterministic
+    f1 = client.post("/api/matches", json={"config": base_config, "seed": 2026, "save_replay": False}).json()
+    f2 = client.post("/api/matches", json={"config": base_config, "seed": 2026, "save_replay": False}).json()
+    assert f1["seed"] == 2026 and f2["seed"] == 2026
+    assert (
+        app.state.sessions[f1["match_id"]].engine.get_map_info()["walls"]
+        == app.state.sessions[f2["match_id"]].engine.get_map_info()["walls"]
+    )
+
 

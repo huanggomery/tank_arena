@@ -64,6 +64,12 @@ export interface WallSegment {
   hp?: number | null;
 }
 
+export interface HeldItemDto {
+  id: string;
+  remaining_time: number;
+  max_duration?: number;
+}
+
 export interface ActiveWeaponDto {
   id: string;
   remaining_time: number;
@@ -89,6 +95,7 @@ export interface TankDto {
   x: number;
   y: number;
   angle: number;
+  speed?: number;
   hp: number;
   max_hp: number;
   ammo?: number;
@@ -98,6 +105,7 @@ export interface TankDto {
   invuln_timer?: number;
   respawn_timer?: number;
   hit_flash_timer?: number;
+  held_item?: HeldItemDto | null;
   active_weapon?: ActiveWeaponDto | null;
   buffs?: BuffDto[];
   kills?: number;
@@ -206,6 +214,8 @@ export interface ServerGameConfig {
     cell_size: number;
     forward_speed: number;
     backward_speed: number;
+    acceleration: number;
+    deceleration: number;
     turn_speed: number;
     bullet_speed: number;
     max_ammo: number;
@@ -228,11 +238,12 @@ export interface ServerGameConfig {
     spawn_interval: number;
     max_on_map: number;
     min_spawn_tank_distance_cells: number;
-    rapid_fire: {
+    inventory_ttl: number;
+    shotgun: {
       enabled: boolean;
       duration: number;
-      burst_count: number;
-      burst_interval: number;
+      pellet_count: number;
+      spread_angle_deg: number;
     };
     shield: {
       enabled: boolean;
@@ -241,7 +252,6 @@ export interface ServerGameConfig {
     };
     laser: {
       enabled: boolean;
-      duration: number;
       charges: number;
       max_length_cells: number;
       max_bounces: number;
@@ -263,6 +273,8 @@ export interface ServerGameConfig {
     ffa_poison_damage: number;
     ffa_final_showdown_window_sec: number;
     ffa_final_showdown_blink_sec: number;
+    ffa_final_showdown_bullet_speed_mult: number;
+    ffa_final_showdown_refill_mult: number;
   };
 }
 
@@ -318,6 +330,7 @@ export interface WsStateFrame {
   lasers?: LaserBeamDto[];
   hazard_cells: Array<[number, number]>;
   warning_cells: Array<[number, number]>;
+  showdown_walls?: WallSegment[];
   events: ArenaEvent[];
   standings: StandingDto[];
 }
@@ -330,7 +343,7 @@ export interface WsControlMessage {
 }
 
 export type PlayerSlot = 'p1' | 'p2';
-export type ControlAction = 'forward' | 'backward' | 'left' | 'right' | 'fire';
+export type ControlAction = 'forward' | 'backward' | 'left' | 'right' | 'fire' | 'useItem';
 
 export interface PlayerKeyMap {
   forward: string;
@@ -338,6 +351,7 @@ export interface PlayerKeyMap {
   left: string;
   right: string;
   fire: string;
+  useItem: string;
 }
 
 export interface KeyBindingsMap {
@@ -349,6 +363,7 @@ export interface PlayerInputState {
   move: -1 | 0 | 1;
   turn: -1 | 0 | 1;
   fire: boolean;
+  useItem: boolean;
 }
 
 export interface KillFeedEntry {
@@ -407,6 +422,8 @@ export type CompactTankTuple = [
   number, // 12: hit_flash (0 | 1)
   number, // 13: invuln (0 | 1)
   number, // 14: suicides
+  (string | null)?, // 15: held_item_id
+  number?, // 16: held_item_remaining_time
 ];
 
 export type CompactBulletTuple = [number, number, number]; // [x, y, owner_idx]
@@ -449,6 +466,7 @@ export interface ReplayFramesPayload {
   dt: number;
   tank_max_hp: number;
   max_ammo: number;
+  inventory_ttl?: number;
   participants: ParticipantConfig[];
   final_standings: StandingDto[];
   rounds: ReplayFramesRound[];

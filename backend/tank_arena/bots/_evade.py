@@ -10,7 +10,7 @@ from tank_arena.sdk.physics import (
     can_bullet_hit_target,
     closest_point_on_segment,
     step_bullet_ccd,
-    step_tank_kinematics,
+    step_tank_kinematics_inertial,
     trace_laser_beam,
 )
 
@@ -401,16 +401,17 @@ def evaluate_evasion_actions(
 
     for move in (-1, 0, 1):
         for turn in (-1, 0, 1):
-            x, y, ang = me.x, me.y, me.angle
+            x, y, ang, spd = me.x, me.y, me.angle, me.speed
             score = 0.0
             t_cur = 0.0
             hit_penalty = 0.0
 
             for _ in range(rollout_steps):
-                nx, ny, nang = step_tank_kinematics(
+                nx, ny, nang, nspd = step_tank_kinematics_inertial(
                     x,
                     y,
                     ang,
+                    spd,
                     move,
                     turn,
                     local_w,
@@ -420,6 +421,8 @@ def evaluate_evasion_actions(
                     tank_radius=params.tank_radius,
                     forward_speed=params.forward_speed,
                     backward_speed=params.backward_speed,
+                    acceleration=params.acceleration,
+                    deceleration=params.deceleration,
                     turn_speed=params.turn_speed,
                     relaxation_passes=params.wall_slide_iterations,
                     obstacles=obstacles,
@@ -481,7 +484,7 @@ def evaluate_evasion_actions(
                                     else:
                                         hit_penalty += 300.0 * (params.tank_radius + 22.0 - d_l) / 18.0
 
-                x, y, ang = nx, ny, nang
+                x, y, ang, spd = nx, ny, nang, nspd
                 t_cur = t_next
 
             # Post-rollout tail check: penalize stopping in the future path of bullets (t > total_rollout_t)

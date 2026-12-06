@@ -20,7 +20,6 @@ class BasePowerUp(ABC):
     def defaults(self, cfg: PowerUpConfig) -> dict[str, Any]:
         return {}
 
-    @abstractmethod
     def on_pickup(
         self,
         world: WorldState,
@@ -28,6 +27,18 @@ class BasePowerUp(ABC):
         cfg: PowerUpConfig,
         engine: SimulationEngine,
     ) -> None:
+        """Optional hook called when picked up into the tank's inventory slot."""
+        return None
+
+    @abstractmethod
+    def on_activate(
+        self,
+        world: WorldState,
+        tank: TankState,
+        cfg: PowerUpConfig,
+        engine: SimulationEngine,
+    ) -> None:
+        """Activate this power-up when the tank consumes it from its inventory slot."""
         raise NotImplementedError
 
     def on_tick(

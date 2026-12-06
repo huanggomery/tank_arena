@@ -37,11 +37,13 @@ class BotParams:
     pickup_radius: float = 24.0
     forward_speed: float = 150.0
     backward_speed: float = 100.0
+    acceleration: float = 900.0
+    deceleration: float = 1100.0
     turn_speed: float = 3.4
-    bullet_speed: float = 260.0
-    max_ammo: int = 5
+    bullet_speed: float = 340.0
+    max_ammo: int = 7
     fire_cooldown: float = 0.2
-    ammo_refill_interval: float = 1.2
+    ammo_refill_interval: float = 0.9
     bullet_lifetime: float = 6.0
     bullet_max_bounces: int = 6
     self_damage_enabled: bool = True
@@ -52,20 +54,25 @@ class BotParams:
 
     # Power-ups
     powerups_enabled: bool = True
-    rapid_fire_burst_count: int = 5
-    rapid_fire_burst_interval: float = 0.06
-    shield_max_hits: int = 3
+    inventory_ttl: float = 20.0
+    shotgun_duration: float = 5.0
+    shotgun_pellet_count: int = 3
+    shotgun_spread_angle_deg: float = 24.0
+    shield_duration: float = 5.0
+    shield_max_hits: int = 1
     laser_max_length_cells: float = 12.0
     laser_max_bounces: int = 5
-    laser_charge_duration: float = 0.3
+    laser_charge_duration: float = 0.15
 
     # Mode
     mode_id: str = "free_for_all"
-    ffa_flood_window_sec: float = 40.0
+    ffa_flood_window_sec: float = 60.0
     ffa_flood_warning_sec: float = 8.0
     ffa_poison_tick_interval: float = 0.5
     ffa_final_showdown_window_sec: float = 10.0
     ffa_final_showdown_blink_sec: float = 2.0
+    ffa_final_showdown_bullet_speed_mult: float = 1.3
+    ffa_final_showdown_refill_mult: float = 0.5
     dm_respawn_invuln: float = 1.5
 
     @property
@@ -79,7 +86,7 @@ class BotParams:
         base = cls()
         phys = config.get("physics") or {}
         pu = config.get("powerups") or {}
-        rf = pu.get("rapid_fire") or {}
+        sg = pu.get("shotgun") or {}
         sh = pu.get("shield") or {}
         la = pu.get("laser") or {}
         md = config.get("mode") or {}
@@ -92,6 +99,8 @@ class BotParams:
             pickup_radius=float(phys.get("pickup_radius", base.pickup_radius)),
             forward_speed=float(phys.get("forward_speed", base.forward_speed)),
             backward_speed=float(phys.get("backward_speed", base.backward_speed)),
+            acceleration=float(phys.get("acceleration", base.acceleration)),
+            deceleration=float(phys.get("deceleration", base.deceleration)),
             turn_speed=float(phys.get("turn_speed", base.turn_speed)),
             bullet_speed=float(phys.get("bullet_speed", base.bullet_speed)),
             max_ammo=int(phys.get("max_ammo", base.max_ammo)),
@@ -105,8 +114,11 @@ class BotParams:
             wall_slide_iterations=int(phys.get("wall_slide_iterations", base.wall_slide_iterations)),
             ccd_max_substeps=int(phys.get("ccd_max_substeps", base.ccd_max_substeps)),
             powerups_enabled=bool(pu.get("enabled", base.powerups_enabled)),
-            rapid_fire_burst_count=int(rf.get("burst_count", base.rapid_fire_burst_count)),
-            rapid_fire_burst_interval=float(rf.get("burst_interval", base.rapid_fire_burst_interval)),
+            inventory_ttl=float(pu.get("inventory_ttl", base.inventory_ttl)),
+            shotgun_duration=float(sg.get("duration", base.shotgun_duration)),
+            shotgun_pellet_count=int(sg.get("pellet_count", base.shotgun_pellet_count)),
+            shotgun_spread_angle_deg=float(sg.get("spread_angle_deg", base.shotgun_spread_angle_deg)),
+            shield_duration=float(sh.get("duration", base.shield_duration)),
             shield_max_hits=int(sh.get("max_hits", base.shield_max_hits)),
             laser_max_length_cells=float(la.get("max_length_cells", base.laser_max_length_cells)),
             laser_max_bounces=int(la.get("max_bounces", base.laser_max_bounces)),
@@ -117,5 +129,11 @@ class BotParams:
             ffa_poison_tick_interval=float(md.get("ffa_poison_tick_interval", base.ffa_poison_tick_interval)),
             ffa_final_showdown_window_sec=float(md.get("ffa_final_showdown_window_sec", base.ffa_final_showdown_window_sec)),
             ffa_final_showdown_blink_sec=float(md.get("ffa_final_showdown_blink_sec", base.ffa_final_showdown_blink_sec)),
+            ffa_final_showdown_bullet_speed_mult=float(
+                md.get("ffa_final_showdown_bullet_speed_mult", base.ffa_final_showdown_bullet_speed_mult)
+            ),
+            ffa_final_showdown_refill_mult=float(
+                md.get("ffa_final_showdown_refill_mult", base.ffa_final_showdown_refill_mult)
+            ),
             dm_respawn_invuln=float(md.get("dm_respawn_invuln", base.dm_respawn_invuln)),
         )

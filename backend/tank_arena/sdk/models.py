@@ -11,8 +11,17 @@ class Action(BaseModel):
     move: Literal[-1, 0, 1] = 0
     turn: Literal[-1, 0, 1] = 0
     fire: bool = False
+    use_item: bool = False
     interact: bool = False
     skill: int = 0
+
+
+class HeldItemView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    remaining_time: float
+    max_duration: float = 20.0
 
 
 class ActiveWeaponView(BaseModel):
@@ -41,10 +50,12 @@ class TankView(BaseModel):
     x: float
     y: float
     angle: float
+    speed: float = 0.0
     hp: int
     max_hp: int
     alive: bool
     invuln: bool
+    held_item: HeldItemView | None = None
     active_weapon: ActiveWeaponView | None = None
     buffs: list[BuffView] = Field(default_factory=list)
 

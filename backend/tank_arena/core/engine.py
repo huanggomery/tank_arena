@@ -12,13 +12,14 @@ from tank_arena.core.geometry import (
     can_bullet_hit_target,
     is_within_pickup_radius,
     step_bullet_ccd,
-    step_tank_kinematics,
+    step_tank_kinematics_inertial,
     trace_muzzle_spawn,
 )
 from tank_arena.core.maze import Cell, MazeData, bfs_distances, generate_maze_from_config
 from tank_arena.core.types import (
     BulletState,
     GameEvent,
+    HeldItemState,
     PowerUpPickup,
     StepResult,
     TankState,
@@ -32,6 +33,7 @@ from tank_arena.sdk.models import (
     ActiveWeaponView,
     BuffView,
     BulletView,
+    HeldItemView,
     MapInfoView,
     MatchView,
     Observation,
@@ -153,6 +155,7 @@ class SimulationEngine:
             )
             for w in self.maze.walls
         ]
+        self.world.showdown_walls = []
         self.world.safe_center = self.maze.safe_center
         self.world.bfs_distances = [
             [self.maze.bfs_dist.get((c, r), 0) for c in range(self.maze.cols)]
@@ -187,6 +190,7 @@ class SimulationEngine:
             tank.x = cx
             tank.y = cy
             tank.angle = float(self.rng.uniform(0.0, math.tau))
+            tank.speed = 0.0
             tank.hp = self.config.physics.tank_max_hp
             tank.max_hp = self.config.physics.tank_max_hp
             tank.ammo = self.config.physics.max_ammo
@@ -198,6 +202,7 @@ class SimulationEngine:
             tank.respawn_timer = 0.0
             tank.hit_flash_timer = 0.0
             tank.poison_tick_timer = 0.0
+            tank.held_item = None
             tank.active_weapon = None
             tank.buffs = []
             tank.eliminated_order = None
@@ -320,6 +325,8 @@ class SimulationEngine:
 
         if victim.hp <= 0:
             victim.alive = False
+            victim.speed = 0.0
+            victim.held_item = None
             victim.active_weapon = None
             self.emit_event(
                 "tank_killed",
@@ -333,8 +340,18 @@ class SimulationEngine:
             self.mode.on_tank_killed(self.world, self.config, victim, attacker_id, cause)
         return True
 
-    def spawn_bullet_for_tank(self, tank: TankState) -> BulletState | None:
+    def spawn_bullet_for_tank(
+        self,
+        tank: TankState,
+        angle_offset: float = 0.0,
+    ) -> BulletState | None:
         phys = self.config.physics
+        fire_angle = (tank.angle + angle_offset) % math.tau
+        bullet_speed = phys.bullet_speed * (
+            self.config.mode.ffa_final_showdown_bullet_speed_mult
+            if self.world.final_showdown
+            else 1.0
+        )
         targets = [
             CircleTarget(target_id=t.id, x=t.x, y=t.y, radius=phys.tank_radius)
             for t in self.world.tanks.values()
@@ -343,9 +360,9 @@ class SimulationEngine:
         spawn = trace_muzzle_spawn(
             tank_x=tank.x,
             tank_y=tank.y,
-            angle=tank.angle,
+            angle=fire_angle,
             barrel_length=phys.barrel_length,
-            bullet_speed=phys.bullet_speed,
+            bullet_speed=bullet_speed,
             max_bounces=phys.bullet_max_bounces,
             walls=self.world.walls,
             targets=targets,
@@ -385,6 +402,24 @@ class SimulationEngine:
         self.emit_event("bullet_fired", bullet_id=bullet_id, owner_id=tank.id)
         return bullet
 
+    def _handle_use_item(self, tank: TankState) -> None:
+        if not tank.alive or tank.held_item is None:
+            return
+        if tank.active_weapon is not None and tank.active_weapon.charge_timer > 0.0:
+            return
+
+        held = tank.held_item
+        tank.held_item = None
+        pu = PowerUpRegistry.get(held.id)
+        if pu is not None:
+            pu.on_activate(self.world, tank, self.config.powerups, self)
+            self.emit_event(
+                "powerup_activated",
+                tank_id=tank.id,
+                item_type=held.id,
+                slot=pu.slot,
+            )
+
     def _handle_fire(self, tank: TankState) -> None:
         if not tank.alive:
             return
@@ -404,10 +439,29 @@ class SimulationEngine:
         tank.fire_cooldown = phys.fire_cooldown
         self.spawn_bullet_for_tank(tank)
 
+    def _purge_hazard_powerups(self) -> None:
+        if not self.world.hazard_cells or not self.world.powerups:
+            return
+        hazards = set(self.world.hazard_cells)
+        kept: list[PowerUpPickup] = []
+        for pickup in self.world.powerups:
+            cell = self.maze.world_to_cell(pickup.x, pickup.y)
+            if cell in hazards:
+                self.emit_event(
+                    "powerup_destroyed_by_hazard",
+                    pickup_id=pickup.id,
+                    item_type=pickup.item_type,
+                )
+            else:
+                kept.append(pickup)
+        self.world.powerups = kept
+
     def _tick_powerup_spawns_and_pickups(self, dt: float) -> None:
         pcfg = self.config.powerups
         if not pcfg.enabled:
             return
+
+        self._purge_hazard_powerups()
 
         enabled_items = PowerUpRegistry.enabled_items(pcfg)
         if enabled_items and len(self.world.powerups) < pcfg.max_on_map:
@@ -416,7 +470,7 @@ class SimulationEngine:
                 self.world.powerup_spawn_timer = pcfg.spawn_interval
                 self._try_spawn_powerup(enabled_items)
 
-        # Check pickup collisions
+        # Check pickup collisions -> store in 1-slot inventory (replaces existing item)
         pickup_r = self.config.physics.pickup_radius
         remaining_pickups: list[PowerUpPickup] = []
         for pickup in self.world.powerups:
@@ -428,15 +482,24 @@ class SimulationEngine:
                     picked_by = tank
                     break
             if picked_by is not None:
+                replaced_id = (
+                    picked_by.held_item.id if picked_by.held_item is not None else None
+                )
+                picked_by.held_item = HeldItemState(
+                    id=pickup.item_type,
+                    remaining_time=pcfg.inventory_ttl,
+                    max_duration=pcfg.inventory_ttl,
+                )
                 pu = PowerUpRegistry.get(pickup.item_type)
                 if pu is not None:
                     pu.on_pickup(self.world, picked_by, pcfg, self)
-                    self.emit_event(
-                        "powerup_picked",
-                        tank_id=picked_by.id,
-                        item_type=pickup.item_type,
-                        slot=pickup.slot,
-                    )
+                self.emit_event(
+                    "powerup_picked",
+                    tank_id=picked_by.id,
+                    item_type=pickup.item_type,
+                    slot=pickup.slot,
+                    replaced_item_type=replaced_id,
+                )
             else:
                 remaining_pickups.append(pickup)
         self.world.powerups = remaining_pickups
@@ -444,28 +507,37 @@ class SimulationEngine:
     def _try_spawn_powerup(self, enabled_items: list[Any]) -> None:
         pcfg = self.config.powerups
         hazards = set(self.world.hazard_cells)
+        warnings = set(self.world.warning_cells)
         occupied_cells = {
             self.maze.world_to_cell(p.x, p.y) for p in self.world.powerups
         }
         min_dist_px = pcfg.min_spawn_tank_distance_cells * self.world.cell_size
 
-        candidates: list[tuple[int, int]] = []
-        fallback: list[tuple[int, int]] = []
+        safe_far: list[tuple[int, int]] = []
+        safe_any: list[tuple[int, int]] = []
+        warn_far: list[tuple[int, int]] = []
+        warn_any: list[tuple[int, int]] = []
         for r in range(self.maze.rows):
             for c in range(self.maze.cols):
-                if (c, r) in hazards or (c, r) in occupied_cells:
+                cell = (c, r)
+                if cell in hazards or cell in occupied_cells:
                     continue
                 cx, cy = self.maze.cell_center(c, r)
-                fallback.append((c, r))
                 far_enough = all(
                     math.hypot(cx - t.x, cy - t.y) >= min_dist_px
                     for t in self.world.tanks.values()
                     if t.alive
                 )
-                if far_enough:
-                    candidates.append((c, r))
+                if cell not in warnings:
+                    safe_any.append(cell)
+                    if far_enough:
+                        safe_far.append(cell)
+                else:
+                    warn_any.append(cell)
+                    if far_enough:
+                        warn_far.append(cell)
 
-        pool = candidates if candidates else fallback
+        pool = safe_far or safe_any or warn_far or warn_any
         if not pool:
             return
         cell = pool[int(self.rng.integers(0, len(pool)))]
@@ -620,11 +692,28 @@ class SimulationEngine:
             if tank.fire_cooldown > 0.0:
                 tank.fire_cooldown = max(0.0, tank.fire_cooldown - dt)
 
-            # Background per-shot auto ammo refill
+            # Inventory held-item TTL countdown
+            if tank.held_item is not None:
+                tank.held_item.remaining_time -= dt
+                if tank.held_item.remaining_time <= 1e-9:
+                    expired_id = tank.held_item.id
+                    tank.held_item = None
+                    self.emit_event(
+                        "held_item_expired",
+                        tank_id=tank.id,
+                        item_type=expired_id,
+                    )
+
+            # Background per-shot auto ammo refill (halved interval during FINAL SHOWDOWN overdrive)
+            refill_interval = phys.ammo_refill_interval * (
+                self.config.mode.ffa_final_showdown_refill_mult
+                if self.world.final_showdown
+                else 1.0
+            )
             if tank.ammo < tank.max_ammo:
                 tank.ammo_refill_timer += dt
-                if tank.ammo_refill_timer >= phys.ammo_refill_interval:
-                    tank.ammo_refill_timer -= phys.ammo_refill_interval
+                if tank.ammo_refill_timer >= refill_interval - 1e-9:
+                    tank.ammo_refill_timer = max(0.0, tank.ammo_refill_timer - refill_interval)
                     tank.ammo = min(tank.max_ammo, tank.ammo + 1)
                     if tank.ammo >= tank.max_ammo:
                         tank.ammo_refill_timer = 0.0
@@ -632,18 +721,15 @@ class SimulationEngine:
                 tank.ammo_refill_timer = 0.0
 
             act = action_map.get(tank.id, Action())
+
+            # Activate held item before movement so laser activation locks movement on the same tick
+            if act.use_item:
+                self._handle_use_item(tank)
+
             is_charging = (
                 tank.active_weapon is not None and tank.active_weapon.charge_timer > 0.0
             )
-            starting_laser_charge = (
-                act.fire
-                and tank.fire_cooldown <= 0.0
-                and tank.active_weapon is not None
-                and tank.active_weapon.id == "laser"
-                and tank.active_weapon.charge_timer <= 0.0
-                and self.config.powerups.laser.charge_duration > 0.0
-            )
-            if not is_charging and not starting_laser_charge:
+            if not is_charging:
                 other_tank_obstacles = [
                     CircleTarget(
                         target_id=other.id,
@@ -654,10 +740,11 @@ class SimulationEngine:
                     for other in self.world.tanks.values()
                     if other.alive and other.id != tank.id
                 ]
-                nx, ny, nangle = step_tank_kinematics(
+                nx, ny, nangle, nspeed = step_tank_kinematics_inertial(
                     x=tank.x,
                     y=tank.y,
                     angle=tank.angle,
+                    current_speed=tank.speed,
                     move=act.move,
                     turn=act.turn,
                     walls=self.world.walls,
@@ -667,13 +754,17 @@ class SimulationEngine:
                     tank_radius=phys.tank_radius,
                     forward_speed=phys.forward_speed,
                     backward_speed=phys.backward_speed,
+                    acceleration=phys.acceleration,
+                    deceleration=phys.deceleration,
                     turn_speed=phys.turn_speed,
                     relaxation_passes=phys.wall_slide_iterations,
                     obstacles=other_tank_obstacles,
                 )
-                tank.x, tank.y, tank.angle = nx, ny, nangle
+                tank.x, tank.y, tank.angle, tank.speed = nx, ny, nangle, nspeed
+            else:
+                tank.speed = 0.0
 
-            if act.fire:
+            if act.fire and not is_charging:
                 self._handle_fire(tank)
 
         # 2. Tick active weapon/buff powerups on tanks
@@ -697,6 +788,7 @@ class SimulationEngine:
 
         # 5. Mode tick (DM respawns, FFA BFS flood + FINAL SHOWDOWN)
         self.mode.on_tick(self.world, self.config, self.maze, dt, self)
+        self._purge_hazard_powerups()
 
         # 6. Check round end
         round_over, winner_id = self.mode.check_round_end(self.world, self.config)
@@ -746,16 +838,27 @@ class SimulationEngine:
             BuffView(id=b.id, stacks=b.stacks, remaining_time=round(b.remaining_time, 4))
             for b in tank.buffs
         ]
+        self_held = (
+            HeldItemView(
+                id=tank.held_item.id,
+                remaining_time=round(tank.held_item.remaining_time, 4),
+                max_duration=round(tank.held_item.max_duration, 4),
+            )
+            if tank.held_item is not None
+            else None
+        )
         self_view = SelfTankView(
             id=tank.id,
             team_id=tank.team_id,
             x=tank.x,
             y=tank.y,
             angle=tank.angle,
+            speed=round(tank.speed, 4),
             hp=tank.hp,
             max_hp=tank.max_hp,
             alive=tank.alive,
             invuln=tank.invuln_timer > 0.0,
+            held_item=self_held,
             active_weapon=self_weapon,
             buffs=self_buffs,
             ammo=tank.ammo,
@@ -775,10 +878,20 @@ class SimulationEngine:
                     x=t.x,
                     y=t.y,
                     angle=t.angle,
+                    speed=round(t.speed, 4),
                     hp=t.hp,
                     max_hp=t.max_hp,
                     alive=t.alive,
                     invuln=t.invuln_timer > 0.0,
+                    held_item=(
+                        HeldItemView(
+                            id=t.held_item.id,
+                            remaining_time=round(t.held_item.remaining_time, 4),
+                            max_duration=round(t.held_item.max_duration, 4),
+                        )
+                        if t.held_item is not None
+                        else None
+                    ),
                     active_weapon=(
                         ActiveWeaponView(
                             id=t.active_weapon.id,
@@ -920,6 +1033,7 @@ class SimulationEngine:
                     "x": round(t.x, 2),
                     "y": round(t.y, 2),
                     "angle": round(t.angle, 4),
+                    "speed": round(t.speed, 2),
                     "hp": t.hp,
                     "max_hp": t.max_hp,
                     "ammo": t.ammo,
@@ -929,6 +1043,15 @@ class SimulationEngine:
                     "invuln_timer": round(t.invuln_timer, 3),
                     "respawn_timer": round(t.respawn_timer, 3),
                     "hit_flash_timer": round(t.hit_flash_timer, 3),
+                    "held_item": (
+                        {
+                            "id": t.held_item.id,
+                            "remaining_time": round(t.held_item.remaining_time, 3),
+                            "max_duration": round(t.held_item.max_duration, 3),
+                        }
+                        if t.held_item is not None
+                        else None
+                    ),
                     "active_weapon": (
                         {
                             "id": t.active_weapon.id,
@@ -992,6 +1115,17 @@ class SimulationEngine:
             ],
             "hazard_cells": [[c, r] for c, r in self.world.hazard_cells],
             "warning_cells": [[c, r] for c, r in self.world.warning_cells],
+            "showdown_walls": [
+                {
+                    "x1": w.x1,
+                    "y1": w.y1,
+                    "x2": w.x2,
+                    "y2": w.y2,
+                    "is_inner": w.is_inner,
+                    "wall_type": w.wall_type,
+                }
+                for w in self.world.showdown_walls
+            ],
             "events": events,
             "standings": standings,
         }

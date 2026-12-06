@@ -7,7 +7,13 @@ from typing import Any
 from tank_arena.sdk import Action, BaseBot, Observation
 from tank_arena.sdk.physics import trace_muzzle_spawn
 
-from ._combat import can_fire_now, get_enemies, has_laser_ready
+from ._combat import (
+    can_fire_now,
+    get_enemies,
+    has_laser_ready,
+    is_charging_laser,
+    should_activate_held_item,
+)
 from ._nav import MazeNav, steer_to_point
 from ._params import BotParams, wrap_angle
 
@@ -32,7 +38,7 @@ class NoviceBot(BaseBot):
 
     def act(self, obs: Observation) -> Action:
         me = obs.self_tank
-        if not me.alive:
+        if not me.alive or is_charging_laser(obs):
             return Action()
 
         self.nav.sync(obs)
@@ -73,7 +79,8 @@ class NoviceBot(BaseBot):
                     perp = math.atan2(b.vx, -b.vy)
                     diff = wrap_angle(perp - me.angle)
                     turn = 1 if diff > 0.12 else (-1 if diff < -0.12 else 0)
-                    return Action(move=1, turn=turn, fire=False)  # type: ignore[arg-type]
+                    use_item = me.held_item is not None and me.held_item.id == "shield"
+                    return Action(move=1, turn=turn, fire=False, use_item=use_item)  # type: ignore[arg-type]
 
         enemies = get_enemies(obs)
         if not enemies:
@@ -84,6 +91,8 @@ class NoviceBot(BaseBot):
         target = min(pool, key=lambda t: math.hypot(t.x - me.x, t.y - me.y))
         enemy_dist = math.hypot(target.x - me.x, target.y - me.y)
 
+        use_item = should_activate_held_item(obs, self.nav, self.params, enemies)
+
         # 3. Direct line-of-sight aiming (no lead, mild jitter, conservative cadence)
         los = self.nav.has_los(me.x, me.y, target.x, target.y)
         if los and not target.invuln and enemy_dist < cs * 5.0:
@@ -92,10 +101,11 @@ class NoviceBot(BaseBot):
             turn = 1 if diff > 0.10 else (-1 if diff < -0.10 else 0)
 
             fire = False
-            if abs(diff) < 0.18 and can_fire_now(obs) and tick >= self._next_shot_tick:
+            if abs(diff) < 0.18 and tick >= self._next_shot_tick:
                 if has_laser_ready(obs):
-                    fire = True
-                else:
+                    use_item = True
+                    self._next_shot_tick = tick + self._rng.randint(24, 42)
+                elif can_fire_now(obs):
                     spawn = trace_muzzle_spawn(
                         me.x,
                         me.y,
@@ -110,11 +120,10 @@ class NoviceBot(BaseBot):
                     # Avoid point-blank wall self-explosion
                     if not spawn.destroyed and (not self.params.self_damage_enabled or spawn.bounce_count == 0):
                         fire = True
-                if fire:
-                    self._next_shot_tick = tick + self._rng.randint(24, 42)
+                        self._next_shot_tick = tick + self._rng.randint(24, 42)
 
             move = 1 if (enemy_dist > cs * 1.6 and abs(diff) < 0.85) else 0
-            return Action(move=move, turn=turn, fire=fire)  # type: ignore[arg-type]
+            return Action(move=move, turn=turn, fire=fire, use_item=use_item)  # type: ignore[arg-type]
 
         # 4. Grab very nearby power-up if closer than enemy
         goal_x, goal_y = target.x, target.y
@@ -137,4 +146,4 @@ class NoviceBot(BaseBot):
             warning_cells=warning,
         )
         move, turn = steer_to_point(me.x, me.y, me.angle, wx, wy, allow_reverse=False)
-        return Action(move=move, turn=turn, fire=False)  # type: ignore[arg-type]
+        return Action(move=move, turn=turn, fire=False, use_item=use_item)  # type: ignore[arg-type]

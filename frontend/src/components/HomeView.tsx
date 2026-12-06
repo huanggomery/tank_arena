@@ -26,8 +26,10 @@ export function HomeView({
   const isFFA = selectedMode === 'free_for_all';
   const p1Move = `${prettyKey(keyBindings.p1.forward)}${prettyKey(keyBindings.p1.left)}${prettyKey(keyBindings.p1.backward)}${prettyKey(keyBindings.p1.right)}`;
   const p1Fire = prettyKey(keyBindings.p1.fire);
+  const p1Item = prettyKey(keyBindings.p1.useItem);
   const p2Move = `${prettyKey(keyBindings.p2.forward)}${prettyKey(keyBindings.p2.left)}${prettyKey(keyBindings.p2.backward)}${prettyKey(keyBindings.p2.right)}`;
   const p2Fire = prettyKey(keyBindings.p2.fire);
+  const p2Item = prettyKey(keyBindings.p2.useItem);
 
   return (
     <div
@@ -229,7 +231,7 @@ export function HomeView({
       {/* Bottom footer */}
       <footer className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400 font-mono">
         <span>
-          P1: {p1Move} + {p1Fire} · P2: {p2Move} + {p2Fire}
+          P1: {p1Move} + {p1Fire} + {p1Item} · P2: {p2Move} + {p2Fire} + {p2Item}
         </span>
         <span>已发现 {botCount} 个可用 AI Bot</span>
       </footer>

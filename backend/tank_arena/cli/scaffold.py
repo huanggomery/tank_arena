@@ -78,6 +78,8 @@ class GameParams:
     pickup_radius: float = {p.pickup_radius!r}
     forward_speed: float = {p.forward_speed!r}
     backward_speed: float = {p.backward_speed!r}
+    acceleration: float = {p.acceleration!r}
+    deceleration: float = {p.deceleration!r}
     turn_speed: float = {p.turn_speed!r}
     bullet_speed: float = {p.bullet_speed!r}
     max_ammo: int = {p.max_ammo!r}
@@ -104,18 +106,18 @@ class GameParams:
     powerup_spawn_interval: float = {pu.spawn_interval!r}
     powerup_max_on_map: int = {pu.max_on_map!r}
     powerup_min_spawn_tank_distance_cells: float = {pu.min_spawn_tank_distance_cells!r}
+    powerup_inventory_ttl: float = {pu.inventory_ttl!r}
 
-    rapid_fire_enabled: bool = {pu.rapid_fire.enabled!r}
-    rapid_fire_duration: float = {pu.rapid_fire.duration!r}
-    rapid_fire_burst_count: int = {pu.rapid_fire.burst_count!r}
-    rapid_fire_burst_interval: float = {pu.rapid_fire.burst_interval!r}
+    shotgun_enabled: bool = {pu.shotgun.enabled!r}
+    shotgun_duration: float = {pu.shotgun.duration!r}
+    shotgun_pellet_count: int = {pu.shotgun.pellet_count!r}
+    shotgun_spread_angle_deg: float = {pu.shotgun.spread_angle_deg!r}
 
     shield_enabled: bool = {pu.shield.enabled!r}
     shield_duration: float = {pu.shield.duration!r}
     shield_max_hits: int = {pu.shield.max_hits!r}
 
     laser_enabled: bool = {pu.laser.enabled!r}
-    laser_duration: float = {pu.laser.duration!r}
     laser_charges: int = {pu.laser.charges!r}
     laser_max_length_cells: float = {pu.laser.max_length_cells!r}
     laser_max_bounces: int = {pu.laser.max_bounces!r}
@@ -136,6 +138,8 @@ class GameParams:
     ffa_poison_damage: int = {md.ffa_poison_damage!r}
     ffa_final_showdown_window_sec: float = {md.ffa_final_showdown_window_sec!r}
     ffa_final_showdown_blink_sec: float = {md.ffa_final_showdown_blink_sec!r}
+    ffa_final_showdown_bullet_speed_mult: float = {md.ffa_final_showdown_bullet_speed_mult!r}
+    ffa_final_showdown_refill_mult: float = {md.ffa_final_showdown_refill_mult!r}
 
     # --- Mode: Deathmatch ---
     dm_duration_sec: float = {md.dm_duration_sec!r}
@@ -161,7 +165,7 @@ class GameParams:
         phys = config.get("physics") or {{}}
         maze = config.get("maze") or {{}}
         pu = config.get("powerups") or {{}}
-        rf = pu.get("rapid_fire") or {{}}
+        sg = pu.get("shotgun") or {{}}
         sh = pu.get("shield") or {{}}
         la = pu.get("laser") or {{}}
         md = config.get("mode") or {{}}
@@ -180,6 +184,8 @@ class GameParams:
             pickup_radius=float(phys.get("pickup_radius", base.pickup_radius)),
             forward_speed=float(phys.get("forward_speed", base.forward_speed)),
             backward_speed=float(phys.get("backward_speed", base.backward_speed)),
+            acceleration=float(phys.get("acceleration", base.acceleration)),
+            deceleration=float(phys.get("deceleration", base.deceleration)),
             turn_speed=float(phys.get("turn_speed", base.turn_speed)),
             bullet_speed=float(phys.get("bullet_speed", base.bullet_speed)),
             max_ammo=int(phys.get("max_ammo", base.max_ammo)),
@@ -204,15 +210,15 @@ class GameParams:
             powerup_min_spawn_tank_distance_cells=float(
                 pu.get("min_spawn_tank_distance_cells", base.powerup_min_spawn_tank_distance_cells)
             ),
-            rapid_fire_enabled=bool(rf.get("enabled", base.rapid_fire_enabled)),
-            rapid_fire_duration=float(rf.get("duration", base.rapid_fire_duration)),
-            rapid_fire_burst_count=int(rf.get("burst_count", base.rapid_fire_burst_count)),
-            rapid_fire_burst_interval=float(rf.get("burst_interval", base.rapid_fire_burst_interval)),
+            powerup_inventory_ttl=float(pu.get("inventory_ttl", base.powerup_inventory_ttl)),
+            shotgun_enabled=bool(sg.get("enabled", base.shotgun_enabled)),
+            shotgun_duration=float(sg.get("duration", base.shotgun_duration)),
+            shotgun_pellet_count=int(sg.get("pellet_count", base.shotgun_pellet_count)),
+            shotgun_spread_angle_deg=float(sg.get("spread_angle_deg", base.shotgun_spread_angle_deg)),
             shield_enabled=bool(sh.get("enabled", base.shield_enabled)),
             shield_duration=float(sh.get("duration", base.shield_duration)),
             shield_max_hits=int(sh.get("max_hits", base.shield_max_hits)),
             laser_enabled=bool(la.get("enabled", base.laser_enabled)),
-            laser_duration=float(la.get("duration", base.laser_duration)),
             laser_charges=int(la.get("charges", base.laser_charges)),
             laser_max_length_cells=float(la.get("max_length_cells", base.laser_max_length_cells)),
             laser_max_bounces=int(la.get("max_bounces", base.laser_max_bounces)),
@@ -234,6 +240,18 @@ class GameParams:
             ),
             ffa_final_showdown_blink_sec=float(
                 md.get("ffa_final_showdown_blink_sec", base.ffa_final_showdown_blink_sec)
+            ),
+            ffa_final_showdown_bullet_speed_mult=float(
+                md.get(
+                    "ffa_final_showdown_bullet_speed_mult",
+                    base.ffa_final_showdown_bullet_speed_mult,
+                )
+            ),
+            ffa_final_showdown_refill_mult=float(
+                md.get(
+                    "ffa_final_showdown_refill_mult",
+                    base.ffa_final_showdown_refill_mult,
+                )
             ),
             dm_duration_sec=float(md.get("dm_duration_sec", base.dm_duration_sec)),
             dm_respawn_delay=float(md.get("dm_respawn_delay", base.dm_respawn_delay)),
@@ -413,7 +431,7 @@ def _sdk_spec_md(name: str, cfg: MatchConfig) -> str:
      - 排名优先级：`总积分 ↓` → `胜场 ↓` → `击杀 ↓` → `死亡 ↑`
    - **末段缩圈与 FINAL SHOWDOWN 最终决战**：
      - 小局倒计时进入最后 `{md.ffa_flood_window_sec:g} s` 时，开启逐波随机连通缩圈（保留安全区比例依次为 `{ratios_str}`；每波先黄框预警 `{md.ffa_flood_warning_sec:g} s`，再转为毒雾区；停留在毒雾格内每 `{md.ffa_poison_tick_interval:g} s` 扣除 `{md.ffa_poison_damage}` HP，离开毒雾区后计时清零）。
-     - 倒计时剩余 `{fs_warn_at:g} s` 且仍有 `>= 2` 名坦克存活时，全部内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警；倒计时进入最后 `{md.ffa_final_showdown_window_sec:g} s` 时内墙全部溶解为无遮挡场地并正式进入 `FINAL SHOWDOWN` 最终决战；**不增加额外时长**，倒计时归零若仍未决出唯一存活者则本小局平局。
+     - 倒计时剩余 `{fs_warn_at:g} s` 且仍有 `>= 2` 名坦克存活时，全部内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警；倒计时进入最后 `{md.ffa_final_showdown_window_sec:g} s` 时内墙全部溶解、同时沿安全区外边界生成实体反射围墙，并激活 `FINAL SHOWDOWN` 决战狂暴（子弹速度 `×{md.ffa_final_showdown_bullet_speed_mult:g}`、装填间隔 `×{md.ffa_final_showdown_refill_mult:g}`）；**不增加额外时长**，倒计时归零若仍未决出唯一存活者则本小局平局。
 
 2. **个人竞技（`deathmatch`）——限时无限复活混战**
    - 正式赛固定总时长 **`180 s`**，坦克阵亡后等待 `{md.dm_respawn_delay:g} s` 会在距离存活敌人与在飞子弹最远的安全格子复活，并获得 `{md.dm_respawn_invuln:g} s` 复活无敌保护（**开火会立即取消无敌**）。
@@ -421,11 +439,11 @@ def _sdk_spec_md(name: str, cfg: MatchConfig) -> str:
      - 核心指标：`净击杀 = 击杀 - 自杀`
      - 排名优先级：`净击杀 ↓` → `死亡 ↑` → `更早达成该分数 ↑`
 
-### 1.2 随机道具系统
-地图定时刷新随机道具（正式赛固定**开启**，当前配置默认**{pu_enabled_str}**），分为**武器槽**（互斥，拾取新武器覆盖旧武器）与**增益槽**（可与武器共存）：
-- **速射炮 `rapid_fire`**（`weapon`，{"启用" if pu.rapid_fire.enabled else "禁用"}）：持续 `{pu.rapid_fire.duration:g} s`，消耗 1 发弹药即可连射 `{pu.rapid_fire.burst_count}` 发子弹（间隔 `{pu.rapid_fire.burst_interval:g} s`）。
-- **激光 `laser`**（`weapon`，{"启用" if pu.laser.enabled else "禁用"}）：保留 `{pu.laser.duration:g} s`，可用 `{pu.laser.charges}` 次；按开火后蓄力 `{pu.laser.charge_duration:g} s`（蓄力期间停驻并显示引导线），随后瞬发折反射穿透光束（射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射）。
-- **保护罩 `shield`**（`buff`，{"启用" if pu.shield.enabled else "禁用"}）：持续 `{pu.shield.duration:g} s`，可抵挡 `{pu.shield.max_hits}` 次子弹或激光攻击（**不抵挡毒圈伤害**）。
+### 1.2 随机道具系统（1 格道具栏 + 主动按键触发）
+地图定时刷新随机道具（正式赛固定**开启**，当前配置默认**{pu_enabled_str}**；被毒圈覆盖的地面道具会立即清除并在安全区内重新刷新）。拾取道具后**暂不立即生效**，而是存入坦克的 **1 格道具栏**（全场可见，新拾取会替换已有道具，道具栏内最多保留 `{pu.inventory_ttl:g} s`），在需要时通过 `Action(use_item=True)` 主动触发：
+- **霰弹 `shotgun`**（`weapon`，{"启用" if pu.shotgun.enabled else "禁用"}）：触发后持续 `{pu.shotgun.duration:g} s`，期间每次开火消耗 1 发弹药发射 `{pu.shotgun.pellet_count}` 发扇形散射子弹（总扇角 `{pu.shotgun.spread_angle_deg:g}°`）。
+- **激光 `laser`**（`weapon`，{"启用" if pu.laser.enabled else "禁用"}）：触发后**立即**开始蓄力 `{pu.laser.charge_duration:g} s`（蓄力期间停驻并显示引导线），随后瞬发折反射穿透光束（射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射）。
+- **保护罩 `shield`**（`buff`，{"启用" if pu.shield.enabled else "禁用"}）：触发后持续 `{pu.shield.duration:g} s`，可抵挡 `{pu.shield.max_hits}` 次子弹或激光攻击（**不抵挡毒圈伤害**）。
 
 ---
 
@@ -482,11 +500,12 @@ from game_params import DEFAULT_PARAMS, GameParams
 - `move`: `-1`（后退）| `0`（停）| `1`（前进）
 - `turn`: `-1`（左转）| `0`（不转）| `1`（右转）
 - `fire`: `bool`（尝试开火）
+- `use_item`: `bool`（主动触发道具栏中的物品）
 - `interact` / `skill`: 预留扩展字段（默认 `False` / `0`）
 
 **`Observation` 主要只读字段**
-- `obs.self_tank`: `id, team_id, x, y, angle, hp, max_hp, ammo, max_ammo, fire_cooldown, alive, invuln, invuln_timer, active_weapon, buffs`
-- `obs.tanks`: 其他坦克列表（含 `id, team_id, x, y, angle, hp, max_hp, alive, invuln, active_weapon, buffs`；当 `active_weapon.charge_timer > 0` 时表示对方正在激光蓄力）
+- `obs.self_tank`: `id, team_id, x, y, angle, speed, hp, max_hp, ammo, max_ammo, fire_cooldown, alive, invuln, invuln_timer, held_item, active_weapon, buffs`
+- `obs.tanks`: 其他坦克列表（含 `id, team_id, x, y, angle, speed, hp, max_hp, alive, invuln, held_item, active_weapon, buffs`；当 `active_weapon.charge_timer > 0` 时表示对方正在激光蓄力）
 - `obs.bullets`: 在飞子弹列表（`id, x, y, vx, vy, bounces_left, age, owner_id`）
 - `obs.powerups`: 地图待拾取道具列表（`id, item_type, slot, x, y`）
 - `obs.walls`: 当前有效墙体线段列表（`x1, y1, x2, y2, wall_type`；`FINAL SHOWDOWN` 内墙溶解后会实时更新）
@@ -528,7 +547,8 @@ from game_params import DEFAULT_PARAMS, GameParams
 
 | 函数 | 用途 |
 |---|---|
-| `step_tank_kinematics(x, y, angle, move, turn, walls, arena_width, arena_height, dt, ..., obstacles=())` | 精确模拟坦克单步转向、移动、贴墙滑动与坦克间不推动碰撞 |
+| `step_tank_kinematics_inertial(x, y, angle, current_speed, move, turn, walls, arena_width, arena_height, dt, ..., obstacles=())` | 精确模拟坦克带线速度惯性的单步转向、移动、贴墙滑动与坦克间不推动碰撞 |
+| `step_tank_kinematics(x, y, angle, move, turn, walls, arena_width, arena_height, dt, ..., obstacles=())` | 精确模拟无惯性坦克单步转向、移动与贴墙滑动 |
 | `resolve_circle_walls(x, y, prev_x, prev_y, radius, walls, arena_width, arena_height, passes=3, obstacles=())` | 底层圆-墙体与圆-静态障碍坦克碰撞松弛求解（含夹角防穿模） |
 | `trace_muzzle_spawn(tank_x, tank_y, angle, barrel_length, bullet_speed, max_bounces, walls, targets=(), bullet_radius=4.0, max_substeps=8)` | 精确模拟开火时的枪口出膛 CCD、贴墙反弹与近身瞬发命中 |
 | `step_bullet_ccd(x, y, vx, vy, bounces_left, walls, dt, targets=(), bullet_radius=4.0, max_substeps=8, target_filter=None)` | 精确模拟子弹在 `dt` 内的连续碰撞、多段反射与命中检测 |
@@ -550,7 +570,7 @@ Tank Arena 正式比赛的规则参数**全部固定**，仅**参战选手数量
 | 比赛项 | 正式赛配置 | 说明与策略优化要点 |
 |---|---|---|
 | **地图尺寸** | **固定大图 `large`（`{large_c} × {large_r}`）** | 个人竞技与大乱斗均使用扩展后的新大图（共 `{large_c * large_r}` 格，`{large_w} × {large_h} px`）；注意大图下的寻路耗时（单帧 `<= 15 ms`）、路线规划与提前转点 |
-| **随机道具** | **固定开启**（`powerups.enabled = True`） | 速射炮 / 激光 / 保护罩均启用；大图交战周期长，合理控图抢夺道具收益显著 |
+| **随机道具** | **固定开启**（`powerups.enabled = True`） | 霰弹 / 激光 / 保护罩均启用（1 格道具栏保留 `{pu.inventory_ttl:g} s`，按 `use_item` 主动触发）；大图交战周期长，合理控图与择机释放道具收益显著 |
 | **坦克血量** | **固定 `1 HP`（一击必杀）** | 零容错率，任何单次子弹、激光或毒伤均直接阵亡；走位躲弹与护盾（可挡 `{pu.shield.max_hits}` 次）价值极高 |
 | **反弹自伤** | **固定开启**（`self_damage_enabled = True`） | 严防贴墙开火及狭道高反弹自伤弹道；发射激光时须检查反弹段不折返命中自身 |
 | **个人竞技时长** | **固定 `180 s`** | 单场 3 分钟无限复活混战，按净击杀（击杀 - 自杀）排名；兼顾高频高效击杀与零自杀 |
@@ -575,15 +595,15 @@ Tank Arena 正式比赛的规则参数**全部固定**，仅**参战选手数量
 
 ### 4.3 当前赛季物理、道具与模式完整参数快照
 以下数值已同步写入当前目录的 `game_params.py`（`DEFAULT_PARAMS`）：
-- **移动与步长**：前进 `{p.forward_speed:g} px/s`，后退 `{p.backward_speed:g} px/s`，转向 `{p.turn_speed:g} rad/s`，步长 `1/{hz} s`。
+- **移动与步长**：前进 `{p.forward_speed:g} px/s`，后退 `{p.backward_speed:g} px/s`，加速度 `{p.acceleration:g} px/s²`，减速度 `{p.deceleration:g} px/s²`，转向 `{p.turn_speed:g} rad/s`，步长 `1/{hz} s`。
 - **尺寸与碰撞**：`cell_size = {p.cell_size:g} px`，`tank_radius = {p.tank_radius:g} px`，`bullet_radius = {p.bullet_radius:g} px`，`barrel_length = {p.barrel_length:g} px`，`pickup_radius = {p.pickup_radius:g} px`。
 - **弹药与子弹**：弹匣 `{p.max_ammo}` 发，开火冷却 `{p.fire_cooldown:g} s`，后台逐发自动装填 `{p.ammo_refill_interval:g} s/发`；弹速 `{p.bullet_speed:g} px/s`，寿命 `{p.bullet_lifetime:g} s`，最大反弹 `{p.bullet_max_bounces}` 次；出膛自伤保护 `{p.self_damage_grace:g} s`。
 - **迷宫环路比例**：`loop_ratio = {m.loop_ratio:g}`（范围 `0.0 ~ 1.0`）。
-- **道具刷新**：首次刷新 `{pu.first_spawn_delay:g} s`，刷新间隔 `{pu.spawn_interval:g} s`，场上上限 `{pu.max_on_map}` 个，刷新点距存活坦克最小 `{pu.min_spawn_tank_distance_cells:g}` 格。
-  - `rapid_fire`：持续 `{pu.rapid_fire.duration:g} s`，连射 `{pu.rapid_fire.burst_count}` 发，间隔 `{pu.rapid_fire.burst_interval:g} s`。
-  - `shield`：持续 `{pu.shield.duration:g} s`，抵挡 `{pu.shield.max_hits}` 次。
-  - `laser`：保留 `{pu.laser.duration:g} s`，次数 `{pu.laser.charges}`，蓄力 `{pu.laser.charge_duration:g} s`，射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射。
-- **大乱斗缩圈与 FINAL SHOWDOWN**：最后 `{md.ffa_flood_window_sec:g} s` 缩圈，安全区波次比例 `{ratios_str}`，预警 `{md.ffa_flood_warning_sec:g} s`，毒伤间隔 `{md.ffa_poison_tick_interval:g} s` / 每次 `{md.ffa_poison_damage}` HP；剩余 `{fs_warn_at:g} s` 时内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警，最后 `{md.ffa_final_showdown_window_sec:g} s` 溶解内墙正式进入 `FINAL SHOWDOWN`（不增加额外时长）。
+- **道具刷新与道具栏**：首次刷新 `{pu.first_spawn_delay:g} s`，刷新间隔 `{pu.spawn_interval:g} s`，场上上限 `{pu.max_on_map}` 个，刷新点距存活坦克最小 `{pu.min_spawn_tank_distance_cells:g}` 格，1 格道具栏最长保留 `{pu.inventory_ttl:g} s`。
+  - `shotgun`：触发后持续 `{pu.shotgun.duration:g} s`，单发扇形 `{pu.shotgun.pellet_count}` 发，总扇角 `{pu.shotgun.spread_angle_deg:g}°`。
+  - `shield`：触发后持续 `{pu.shield.duration:g} s`，抵挡 `{pu.shield.max_hits}` 次。
+  - `laser`：触发后立刻蓄力 `{pu.laser.charge_duration:g} s` 发射，射程 `{pu.laser.max_length_cells:g}` 格，最多 `{pu.laser.max_bounces}` 次折反射。
+- **大乱斗缩圈与 FINAL SHOWDOWN**：最后 `{md.ffa_flood_window_sec:g} s` 缩圈，安全区波次比例 `{ratios_str}`，预警 `{md.ffa_flood_warning_sec:g} s`，毒伤间隔 `{md.ffa_poison_tick_interval:g} s` / 每次 `{md.ffa_poison_damage}` HP；剩余 `{fs_warn_at:g} s` 时内墙提前闪烁 `{md.ffa_final_showdown_blink_sec:g} s` 预警，最后 `{md.ffa_final_showdown_window_sec:g} s` 溶解内墙并沿安全区外边界生成实心围墙，同时进入 `FINAL SHOWDOWN` 狂暴（弹速 `×{md.ffa_final_showdown_bullet_speed_mult:g}`、装填间隔 `×{md.ffa_final_showdown_refill_mult:g}`，不增加额外时长）。
 - **个人竞技复活**：复活延迟 `{md.dm_respawn_delay:g} s`，复活无敌 `{md.dm_respawn_invuln:g} s`。
 
 ---

@@ -204,6 +204,7 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
         move: input.move,
         turn: input.turn,
         fire: input.fire,
+        use_item: input.useItem,
       }),
     );
   }, []);

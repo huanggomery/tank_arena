@@ -138,8 +138,8 @@ export function App() {
     const flushInputs = () => {
       const p1 = computePlayerInput(pressedRef.current, keyBindings.p1);
       const p2 = computePlayerInput(pressedRef.current, keyBindings.p2);
-      const s1 = `${p1.move},${p1.turn},${p1.fire}`;
-      const s2 = `${p2.move},${p2.turn},${p2.fire}`;
+      const s1 = `${p1.move},${p1.turn},${p1.fire},${p1.useItem}`;
+      const s2 = `${p2.move},${p2.turn},${p2.fire},${p2.useItem}`;
       if (s1 !== lastInputRef.current.p1) {
         lastInputRef.current.p1 = s1;
         socket.sendInput('p1', p1);

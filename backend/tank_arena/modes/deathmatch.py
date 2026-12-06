@@ -40,6 +40,7 @@ class DeathmatchMode(BaseGameMode):
         world.final_showdown = False
         world.wall_blink = False
         world.walls_dissolved = False
+        world.showdown_walls = []
         world.hazard_cells = []
         world.warning_cells = []
 
@@ -53,6 +54,8 @@ class DeathmatchMode(BaseGameMode):
     ) -> None:
         victim.deaths += 1
         victim.respawn_timer = config.mode.dm_respawn_delay
+        victim.speed = 0.0
+        victim.held_item = None
         victim.active_weapon = None
         victim.buffs = []
 
@@ -116,6 +119,7 @@ class DeathmatchMode(BaseGameMode):
                 tank.x = rx
                 tank.y = ry
                 tank.angle = float(engine.rng.uniform(0.0, math.tau))
+                tank.speed = 0.0
                 tank.hp = tank.max_hp
                 tank.ammo = tank.max_ammo
                 tank.fire_cooldown = 0.0
@@ -124,6 +128,7 @@ class DeathmatchMode(BaseGameMode):
                 tank.poison_tick_timer = 0.0
                 tank.alive = True
                 tank.invuln_timer = config.mode.dm_respawn_invuln
+                tank.held_item = None
                 tank.active_weapon = None
                 tank.buffs = []
                 engine.emit_event("tank_respawned", tank_id=tank.id, x=round(rx, 2), y=round(ry, 2))

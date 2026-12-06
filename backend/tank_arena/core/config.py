@@ -23,11 +23,13 @@ class PhysicsConfig(BaseModel):
     pickup_radius: float = Field(default=24.0, gt=0.0)
     forward_speed: float = Field(default=150.0, gt=0.0)
     backward_speed: float = Field(default=100.0, gt=0.0)
+    acceleration: float = Field(default=900.0, ge=0.0)
+    deceleration: float = Field(default=1100.0, ge=0.0)
     turn_speed: float = Field(default=3.4, gt=0.0)
-    bullet_speed: float = Field(default=260.0, gt=0.0)
-    max_ammo: int = Field(default=5, ge=1)
+    bullet_speed: float = Field(default=340.0, gt=0.0)
+    max_ammo: int = Field(default=7, ge=1)
     fire_cooldown: float = Field(default=0.2, ge=0.0)
-    ammo_refill_interval: float = Field(default=1.2, gt=0.0)
+    ammo_refill_interval: float = Field(default=0.9, gt=0.0)
     bullet_lifetime: float = Field(default=6.0, gt=0.0)
     bullet_max_bounces: int = Field(default=6, ge=0)
     self_damage_enabled: bool = True
@@ -60,27 +62,26 @@ class MazeConfig(BaseModel):
         return self
 
 
-class RapidFireConfig(BaseModel):
+class ShotgunConfig(BaseModel):
     enabled: bool = True
-    duration: float = Field(default=7.0, gt=0.0)
-    burst_count: int = Field(default=5, ge=1)
-    burst_interval: float = Field(default=0.06, gt=0.0)
+    duration: float = Field(default=5.0, gt=0.0)
+    pellet_count: int = Field(default=3, ge=1)
+    spread_angle_deg: float = Field(default=24.0, ge=0.0, le=180.0)
 
 
 class ShieldConfig(BaseModel):
     enabled: bool = True
-    duration: float = Field(default=7.0, gt=0.0)
-    max_hits: int = Field(default=3, ge=1)
+    duration: float = Field(default=5.0, gt=0.0)
+    max_hits: int = Field(default=1, ge=1)
 
 
 class LaserConfig(BaseModel):
     enabled: bool = True
-    duration: float = Field(default=7.0, gt=0.0)
     charges: int = Field(default=1, ge=1)
     max_length_cells: float = Field(default=12.0, gt=0.0)
     max_bounces: int = Field(default=5, ge=0)
     flash_duration: float = Field(default=0.25, ge=0.0)
-    charge_duration: float = Field(default=0.3, ge=0.0)
+    charge_duration: float = Field(default=0.15, ge=0.0)
 
 
 class PowerUpConfig(BaseModel):
@@ -89,14 +90,15 @@ class PowerUpConfig(BaseModel):
     spawn_interval: float = Field(default=10.0, gt=0.0)
     max_on_map: int = Field(default=3, ge=0)
     min_spawn_tank_distance_cells: float = Field(default=1.5, ge=0.0)
-    rapid_fire: RapidFireConfig = Field(default_factory=RapidFireConfig)
+    inventory_ttl: float = Field(default=20.0, gt=0.0)
+    shotgun: ShotgunConfig = Field(default_factory=ShotgunConfig)
     shield: ShieldConfig = Field(default_factory=ShieldConfig)
     laser: LaserConfig = Field(default_factory=LaserConfig)
     custom_items: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class ModeConfig(BaseModel):
-    DEFAULT_FFA_WAVE_SAFE_RATIOS: ClassVar[tuple[float, ...]] = (0.70, 0.50, 0.30)
+    DEFAULT_FFA_WAVE_SAFE_RATIOS: ClassVar[tuple[float, ...]] = (0.70, 0.40, 0.20, 0.10)
 
     mode_id: str = "free_for_all"
     dm_duration_sec: float = Field(default=180.0, ge=5.0, le=3600.0)
@@ -108,15 +110,17 @@ class ModeConfig(BaseModel):
     ffa_kill_weight: float = 1.0
     ffa_placement_points: dict[int, float] = Field(default_factory=dict)
     ffa_suicide_weight: float = 0.0
-    ffa_flood_window_sec: float = 40.0
+    ffa_flood_window_sec: float = 60.0
     ffa_flood_warning_sec: float = 8.0
     ffa_flood_wave_safe_ratios: list[float] = Field(
-        default_factory=lambda: [0.70, 0.50, 0.30]
+        default_factory=lambda: [0.70, 0.40, 0.20, 0.10]
     )
     ffa_poison_tick_interval: float = Field(default=0.5, gt=0.0)
     ffa_poison_damage: int = Field(default=1, ge=1)
     ffa_final_showdown_window_sec: float = Field(default=10.0, ge=0.0)
     ffa_final_showdown_blink_sec: float = Field(default=2.0, ge=0.0)
+    ffa_final_showdown_bullet_speed_mult: float = Field(default=1.3, gt=0.0)
+    ffa_final_showdown_refill_mult: float = Field(default=0.5, gt=0.0)
 
     @field_validator("ffa_flood_wave_safe_ratios")
     @classmethod

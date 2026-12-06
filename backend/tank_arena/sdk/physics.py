@@ -236,6 +236,107 @@ def resolve_circle_walls(
 resolve_circle_obstacles = resolve_circle_walls
 
 
+def advance_tank_speed(
+    current_speed: float,
+    move: int,
+    forward_speed: float = 150.0,
+    backward_speed: float = 100.0,
+    acceleration: float = 900.0,
+    deceleration: float = 1100.0,
+    dt: float = 1.0 / 60.0,
+) -> float:
+    """Advance signed tank linear speed along its heading with acceleration/deceleration inertia."""
+    move_i = max(-1, min(1, int(move)))
+    target = forward_speed if move_i > 0 else (-backward_speed if move_i < 0 else 0.0)
+    if acceleration <= 0.0 or deceleration <= 0.0 or dt <= 0.0:
+        return target
+
+    v = float(current_speed)
+    if target == 0.0:
+        dv = deceleration * dt
+        if abs(v) <= dv:
+            return 0.0
+        return v - math.copysign(dv, v)
+
+    if v == 0.0 or (v * target) > 0.0:
+        rate = acceleration if abs(target) > abs(v) else deceleration
+        delta = target - v
+        step = rate * dt
+        if abs(delta) <= step:
+            return target
+        return v + math.copysign(step, delta)
+
+    # Reversing direction: brake to 0 using deceleration, then accelerate with remaining dt
+    t_zero = abs(v) / deceleration
+    if dt <= t_zero:
+        return v - math.copysign(deceleration * dt, v)
+    rem_dt = dt - t_zero
+    accel_step = acceleration * rem_dt
+    if accel_step >= abs(target):
+        return target
+    return math.copysign(accel_step, target)
+
+
+def step_tank_kinematics_inertial(
+    x: float,
+    y: float,
+    angle: float,
+    current_speed: float,
+    move: int,
+    turn: int,
+    walls: Sequence[WallLike],
+    arena_width: float,
+    arena_height: float,
+    dt: float,
+    tank_radius: float = 14.0,
+    forward_speed: float = 150.0,
+    backward_speed: float = 100.0,
+    acceleration: float = 900.0,
+    deceleration: float = 1100.0,
+    turn_speed: float = 3.4,
+    relaxation_passes: int = 3,
+    obstacles: Sequence[CircleTarget] = (),
+) -> tuple[float, float, float, float]:
+    """Advance tank pose and linear speed by one step with inertia and wall sliding."""
+    move_i = max(-1, min(1, int(move)))
+    turn_i = max(-1, min(1, int(turn)))
+    new_angle = (angle + turn_i * turn_speed * dt) % math.tau
+    new_speed = advance_tank_speed(
+        current_speed=current_speed,
+        move=move_i,
+        forward_speed=forward_speed,
+        backward_speed=backward_speed,
+        acceleration=acceleration,
+        deceleration=deceleration,
+        dt=dt,
+    )
+    ux = math.cos(new_angle)
+    uy = math.sin(new_angle)
+    cand_x = x + ux * new_speed * dt
+    cand_y = y + uy * new_speed * dt
+    fx, fy = resolve_circle_walls(
+        cand_x,
+        cand_y,
+        x,
+        y,
+        tank_radius,
+        walls,
+        arena_width,
+        arena_height,
+        passes=relaxation_passes,
+        obstacles=obstacles,
+    )
+    if dt > EPS:
+        achieved = ((fx - x) * ux + (fy - y) * uy) / dt
+        if new_speed >= 0.0:
+            actual_speed = max(0.0, min(new_speed, achieved))
+        else:
+            actual_speed = min(0.0, max(new_speed, achieved))
+    else:
+        actual_speed = new_speed
+    return (fx, fy, new_angle, actual_speed)
+
+
 def step_tank_kinematics(
     x: float,
     y: float,

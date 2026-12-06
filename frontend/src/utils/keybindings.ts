@@ -6,7 +6,7 @@ import type {
   PlayerSlot,
 } from '../types/arena';
 
-export const KEYBINDINGS_STORAGE_KEY = 'tank_arena.keybindings.v1';
+export const KEYBINDINGS_STORAGE_KEY = 'tank_arena.keybindings.v2';
 
 export const CONTROL_ACTION_LABELS: ReadonlyArray<{ action: ControlAction; label: string }> = [
   { action: 'forward', label: '前进' },
@@ -14,6 +14,7 @@ export const CONTROL_ACTION_LABELS: ReadonlyArray<{ action: ControlAction; label
   { action: 'left', label: '左转' },
   { action: 'right', label: '右转' },
   { action: 'fire', label: '开火' },
+  { action: 'useItem', label: '使用道具' },
 ];
 
 export const DEFAULT_KEYBINDINGS: KeyBindingsMap = {
@@ -23,6 +24,7 @@ export const DEFAULT_KEYBINDINGS: KeyBindingsMap = {
     left: 'KeyA',
     right: 'KeyD',
     fire: 'Space',
+    useItem: 'KeyE',
   },
   p2: {
     forward: 'ArrowUp',
@@ -30,6 +32,7 @@ export const DEFAULT_KEYBINDINGS: KeyBindingsMap = {
     left: 'ArrowLeft',
     right: 'ArrowRight',
     fire: 'Enter',
+    useItem: 'ShiftRight',
   },
 };
 
@@ -194,6 +197,7 @@ export function computePlayerInput(
     move: (forward - backward) as -1 | 0 | 1,
     turn: (right - left) as -1 | 0 | 1,
     fire: pressedCodes.has(map.fire),
+    useItem: pressedCodes.has(map.useItem),
   };
 }
 
@@ -221,5 +225,5 @@ export function isBoundGameplayCode(
 }
 
 export function formatPlayerKeySummary(map: PlayerKeyMap): string {
-  return `${prettyKey(map.forward)}/${prettyKey(map.backward)}/${prettyKey(map.left)}/${prettyKey(map.right)} · ${prettyKey(map.fire)}`;
+  return `${prettyKey(map.forward)}/${prettyKey(map.backward)}/${prettyKey(map.left)}/${prettyKey(map.right)} · ${prettyKey(map.fire)} · ${prettyKey(map.useItem)}`;
 }

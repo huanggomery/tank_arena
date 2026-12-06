@@ -19,9 +19,11 @@ def _compact_tank_snapshot(t: dict[str, Any]) -> dict[str, Any]:
         "x": t["x"],
         "y": t["y"],
         "angle": t["angle"],
+        "speed": t.get("speed", 0.0),
         "hp": t["hp"],
         "ammo": t.get("ammo", 0),
         "alive": t["alive"],
+        "held_item": t["held_item"]["id"] if t.get("held_item") else None,
         "weapon": t["active_weapon"]["id"] if t.get("active_weapon") else None,
         "shield": next((b["stacks"] for b in t.get("buffs", []) if b["id"] == "shield"), 0),
     }
@@ -106,13 +108,16 @@ class ReplayRecorder:
         for pid in self._participant_order:
             t = tank_by_id.get(pid)
             if t is None:
-                tanks_arr.append([0.0, 0.0, 0.0, 0, 0, 0, None, 0, 0, 0, 0, 0.0, 0, 0, 0])
+                tanks_arr.append([0.0, 0.0, 0.0, 0, 0, 0, None, 0, 0, 0, 0, 0.0, 0, 0, 0, None, 0.0])
                 continue
             weapon_id = t["active_weapon"]["id"] if t.get("active_weapon") else None
             shield_stacks = next(
                 (int(b["stacks"]) for b in t.get("buffs", []) if b["id"] == "shield"),
                 0,
             )
+            held = t.get("held_item")
+            held_id = held["id"] if isinstance(held, dict) else None
+            held_rem = round(float(held.get("remaining_time", 0.0)), 1) if isinstance(held, dict) else 0.0
             tanks_arr.append(
                 [
                     round(float(t["x"]), 1),
@@ -130,6 +135,8 @@ class ReplayRecorder:
                     1 if float(t.get("hit_flash_timer", 0.0)) > 0.0 else 0,
                     1 if float(t.get("invuln_timer", 0.0)) > 0.0 else 0,
                     int(t.get("suicides", 0)),
+                    held_id,
+                    held_rem,
                 ]
             )
 
@@ -200,6 +207,7 @@ class ReplayRecorder:
                 "tank_killed",
                 "laser_fired",
                 "powerup_picked",
+                "powerup_activated",
                 "final_showdown_started",
                 "walls_dissolved",
                 "round_ended",
@@ -270,6 +278,7 @@ class ReplayRecorder:
                 "tank_killed",
                 "laser_fired",
                 "powerup_picked",
+                "powerup_activated",
                 "final_showdown_started",
                 "walls_dissolved",
                 "round_ended",
@@ -326,13 +335,14 @@ class ReplayRecorder:
 
     def to_frames_dict(self) -> dict[str, Any]:
         return {
-            "version": 1,
+            "version": 2,
             "match_id": self.match_id,
             "created_at": self.created_at,
             "mode_id": self.config.mode.mode_id,
             "dt": self.config.physics.dt,
             "tank_max_hp": self.config.physics.tank_max_hp,
             "max_ammo": self.config.physics.max_ammo,
+            "inventory_ttl": self.config.powerups.inventory_ttl,
             "participants": [p.model_dump() for p in self.config.participants],
             "final_standings": self.final_standings,
             "rounds": self._frame_rounds,

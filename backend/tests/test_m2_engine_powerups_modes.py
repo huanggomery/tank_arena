@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 from collections import deque
+import math
 from pathlib import Path
 
 import pytest
@@ -15,8 +16,8 @@ from tank_arena.core.config import (
     ParticipantConfig,
     PhysicsConfig,
     PowerUpConfig,
-    RapidFireConfig,
     ShieldConfig,
+    ShotgunConfig,
 )
 from tank_arena.core.engine import SimulationEngine
 from tank_arena.core.types import PowerUpPickup
@@ -110,77 +111,103 @@ def test_multi_hp_hit_flash_and_kill_attribution() -> None:
     assert p1.kills == 1
 
 
-def test_powerups_rapid_fire_shield_laser_and_slots() -> None:
+def test_powerups_inventory_shotgun_shield_laser_and_activation() -> None:
     cfg = _two_player_config(
-        physics=PhysicsConfig(tank_max_hp=2, max_ammo=5, self_damage_enabled=False),
+        physics=PhysicsConfig(tank_max_hp=2, max_ammo=7, self_damage_enabled=False),
         powerups=PowerUpConfig(
             enabled=True,
-            rapid_fire=RapidFireConfig(enabled=True, duration=7.0, burst_count=5, burst_interval=0.06),
-            shield=ShieldConfig(enabled=True, duration=7.0, max_hits=3),
-            laser=LaserConfig(enabled=True, duration=7.0, charges=1, max_length_cells=12.0, max_bounces=5),
+            inventory_ttl=20.0,
+            shotgun=ShotgunConfig(enabled=True, duration=5.0, pellet_count=3, spread_angle_deg=24.0),
+            shield=ShieldConfig(enabled=True, duration=5.0, max_hits=1),
+            laser=LaserConfig(enabled=True, charges=1, max_length_cells=12.0, max_bounces=5, charge_duration=0.15),
         ),
     )
     eng = SimulationEngine(cfg, seed=10)
     p1 = eng.world.tanks["p1"]
     p2 = eng.world.tanks["p2"]
 
-    # Pickup rapid_fire (weapon) + shield (buff) -> must coexist!
-    eng.world.powerups.append(PowerUpPickup(id="pu1", item_type="rapid_fire", slot="weapon", x=p1.x, y=p1.y))
+    # 1. Pickup stores item in 1-slot inventory WITHOUT activating immediately
+    eng.world.powerups.append(PowerUpPickup(id="pu1", item_type="shotgun", slot="weapon", x=p1.x, y=p1.y))
+    eng.step({"p1": Action(), "p2": Action()})
+    assert p1.held_item is not None and p1.held_item.id == "shotgun"
+    assert abs(p1.held_item.remaining_time - 20.0) < 0.05
+    assert p1.active_weapon is None
+
+    # 2. Picking up a new item replaces the existing held item and resets TTL
     eng.world.powerups.append(PowerUpPickup(id="pu2", item_type="shield", slot="buff", x=p1.x, y=p1.y))
     eng.step({"p1": Action(), "p2": Action()})
-    assert p1.active_weapon is not None and p1.active_weapon.id == "rapid_fire"
-    assert any(b.id == "shield" and b.stacks == 3 for b in p1.buffs)
+    assert p1.held_item is not None and p1.held_item.id == "shield"
+    assert not any(b.id == "shield" for b in p1.buffs)
 
-    # Fire rapid_fire: 1 ammo consumed -> 5 bullets over 0.24s
-    ammo_before = p1.ammo
-    eng.step({"p1": Action(fire=True), "p2": Action()})
-    assert p1.ammo == ammo_before - 1
-    fired_total = sum(1 for e in eng.world.events if e.type == "bullet_fired" and e.data.get("owner_id") == "p1")
-    for _ in range(20):
-        eng.step({"p1": Action(), "p2": Action()})
-    fired_total = sum(1 for e in eng.world.events if e.type == "bullet_fired" and e.data.get("owner_id") == "p1")
-    assert fired_total == 5
+    # 3. Activating shield via use_item creates a 5s 1-hit shield (does NOT block poison)
+    res_sh = eng.step({"p1": Action(use_item=True), "p2": Action()})
+    assert p1.held_item is None
+    assert any(ev["type"] == "powerup_activated" and ev["item_type"] == "shield" for ev in res_sh.events)
+    assert any(b.id == "shield" and b.stacks == 1 for b in p1.buffs)
 
-    # Shield absorbs 3 bullet hits, does NOT block poison
-    eng.apply_damage(p1, attacker_id="p2", amount=1, source="bullet", cause="direct_hit")
-    eng.apply_damage(p1, attacker_id="p2", amount=1, source="laser", cause="laser")
-    assert p1.hp == 2
-    assert p1.buffs[0].stacks == 1
-    # Poison bypasses shield!
+    # Poison bypasses shield
     eng.apply_damage(p1, attacker_id=None, amount=1, source="poison", cause="poison")
     assert p1.hp == 1
-    assert p1.buffs[0].stacks == 1
-    # 3rd bullet hit breaks shield
+    assert any(b.id == "shield" and b.stacks == 1 for b in p1.buffs)
+
+    # Single bullet hit is blocked and breaks the 1-hit shield
     eng.apply_damage(p1, attacker_id="p2", amount=1, source="bullet", cause="direct_hit")
     assert p1.hp == 1
     assert not any(b.id == "shield" for b in p1.buffs)
 
-    # Laser overwrites rapid_fire (weapon slot) and expires after 7s if unfired
-    eng.world.powerups.append(PowerUpPickup(id="pu3", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
+    # 4. Held item expires after 20s if unused
+    eng.world.powerups.append(PowerUpPickup(id="pu_ttl", item_type="shotgun", slot="weapon", x=p1.x, y=p1.y))
     eng.step({"p1": Action(), "p2": Action()})
-    assert p1.active_weapon is not None and p1.active_weapon.id == "laser"
-    for _ in range(7 * 60 + 2):
+    assert p1.held_item is not None and p1.held_item.id == "shotgun"
+    for _ in range(20 * 60 + 2):
+        eng.step({"p1": Action(), "p2": Action()})
+    assert p1.held_item is None
+
+    # 5. Shotgun activation -> 5s duration, 1 ammo fires 3 fan-spread pellets
+    eng.world.walls = [w for w in eng.world.walls if not w.is_inner]
+    p1.x, p1.y, p1.angle, p1.speed = 200.0, 200.0, 0.0, 0.0
+    p2.x, p2.y, p2.hp = 600.0, 500.0, 2
+    eng.world.powerups.append(PowerUpPickup(id="pu_sg", item_type="shotgun", slot="weapon", x=p1.x, y=p1.y))
+    eng.step({"p1": Action(), "p2": Action()})
+    eng.step({"p1": Action(use_item=True), "p2": Action()})
+    assert p1.held_item is None
+    assert p1.active_weapon is not None and p1.active_weapon.id == "shotgun"
+
+    eng.world.bullets.clear()
+    ammo_before = p1.ammo
+    eng.step({"p1": Action(fire=True), "p2": Action()})
+    assert p1.ammo == ammo_before - 1
+    p1_bullets = [b for b in eng.world.bullets if b.owner_id == "p1"]
+    assert len(p1_bullets) == 3
+    angles = sorted(math.atan2(b.vy, b.vx) for b in p1_bullets)
+    assert abs(angles[0] - math.radians(-12.0)) < 1e-3
+    assert abs(angles[1] - 0.0) < 1e-3
+    assert abs(angles[2] - math.radians(12.0)) < 1e-3
+
+    # Shotgun expires after 5s
+    for _ in range(5 * 60 + 2):
         eng.step({"p1": Action(), "p2": Action()})
     assert p1.active_weapon is None
 
-    # Laser firing charges for 0.3s (locking movement/turn + exposing guide line), then fires
-    eng.world.walls = [w for w in eng.world.walls if not w.is_inner]
-    p1.x, p1.y, p1.angle = 100.0, 200.0, 0.0
+    # 6. Laser activation via use_item immediately charges for 0.15s (9 ticks) locking movement, then auto-fires
+    p1.x, p1.y, p1.angle, p1.speed = 100.0, 200.0, 0.0, 0.0
     p2.x, p2.y, p2.hp = 350.0, 200.0, 2
     eng.world.powerups.append(PowerUpPickup(id="pu4", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
     eng.step({"p1": Action(), "p2": Action()})
-    res = eng.step({"p1": Action(move=1, turn=1, fire=True), "p2": Action()})
+    assert p1.held_item is not None and p1.held_item.id == "laser"
+
+    res = eng.step({"p1": Action(move=1, turn=1, use_item=True), "p2": Action()})
+    assert p1.held_item is None
     assert any(ev["type"] == "laser_charging" for ev in res.events)
     assert not any(ev["type"] == "laser_fired" for ev in res.events)
     assert p1.x == 100.0 and p1.y == 200.0 and p1.angle == 0.0
     assert p2.hp == 2
     p1_snap = next(t for t in res.state_snapshot["tanks"] if t["id"] == "p1")
-    assert p1_snap["active_weapon"]["charge_timer"] == 0.3
+    assert p1_snap["active_weapon"]["charge_timer"] == 0.15
     assert len(p1_snap["active_weapon"]["aim_points"]) >= 2
 
-    # During charge, p1 cannot move or turn; fires on the 18th tick (0.3s elapsed)
-    fired_res = None
-    for _ in range(17):
+    # During 0.15s (9 ticks) charge, p1 cannot move or turn; fires on the 9th tick
+    for _ in range(8):
         step_res = eng.step({"p1": Action(move=1, turn=1), "p2": Action()})
         assert p1.x == 100.0 and p1.y == 200.0 and p1.angle == 0.0
         assert not any(ev["type"] == "laser_fired" for ev in step_res.events)
@@ -189,18 +216,18 @@ def test_powerups_rapid_fire_shield_laser_and_slots() -> None:
     assert p2.hp == 1
     assert p1.active_weapon is None
 
-    # If killed during laser charge, the laser does NOT fire
-    p1.fire_cooldown = 0.0
+    # 7. If killed during laser charge, the laser does NOT fire
     eng.world.powerups.append(PowerUpPickup(id="pu5", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
     eng.step({"p1": Action(), "p2": Action()})
-    res_c = eng.step({"p1": Action(fire=True), "p2": Action()})
+    res_c = eng.step({"p1": Action(use_item=True), "p2": Action()})
     assert any(ev["type"] == "laser_charging" for ev in res_c.events)
-    for _ in range(5):
+    for _ in range(3):
         eng.step({"p1": Action(), "p2": Action()})
     eng.apply_damage(p1, attacker_id="p2", amount=p1.hp, source="bullet", cause="direct_hit")
     assert not p1.alive
     assert p1.active_weapon is None
-    for _ in range(25):
+    assert p1.held_item is None
+    for _ in range(15):
         post = eng.step({"p1": Action(), "p2": Action()})
         assert not any(ev["type"] == "laser_fired" for ev in post.events)
     assert p2.hp == 1
@@ -219,9 +246,148 @@ def test_laser_zero_charge_duration_fires_immediately() -> None:
     p2.x, p2.y, p2.hp = 350.0, 200.0, 2
     eng.world.powerups.append(PowerUpPickup(id="pu_instant", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
     eng.step({"p1": Action(), "p2": Action()})
-    res = eng.step({"p1": Action(fire=True), "p2": Action()})
+    res = eng.step({"p1": Action(use_item=True), "p2": Action()})
     assert any(ev["type"] == "laser_fired" for ev in res.events)
     assert p2.hp == 1
+
+
+def test_tank_inertia_acceleration_deceleration_and_wall_stop() -> None:
+    cfg = _two_player_config(
+        physics=PhysicsConfig(
+            forward_speed=150.0,
+            backward_speed=100.0,
+            acceleration=900.0,
+            deceleration=1100.0,
+        ),
+        powerups=PowerUpConfig(enabled=False),
+    )
+    eng = SimulationEngine(cfg, seed=12)
+    eng.world.walls = [w for w in eng.world.walls if not w.is_inner]
+    p1 = eng.world.tanks["p1"]
+    p1.x, p1.y, p1.angle, p1.speed = 300.0, 300.0, 0.0, 0.0
+    eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = 700.0, 500.0
+
+    # 1st tick accelerating forward: speed = 900 * (1/60) = 15.0 px/s (not instant 150)
+    eng.step({"p1": Action(move=1), "p2": Action()})
+    assert abs(p1.speed - 15.0) < 0.05
+
+    # After 10 ticks total (0.167s), reaches full forward speed 150.0
+    for _ in range(9):
+        eng.step({"p1": Action(move=1), "p2": Action()})
+    assert abs(p1.speed - 150.0) < 0.1
+
+    # Releasing movement decelerates smoothly via deceleration=1100 instead of instant stop
+    eng.step({"p1": Action(move=0), "p2": Action()})
+    assert 125.0 < p1.speed < 140.0
+
+    # After 10 ticks coasting, stops cleanly at 0.0
+    for _ in range(10):
+        eng.step({"p1": Action(move=0), "p2": Action()})
+    assert p1.speed == 0.0
+
+    # Head-on collision against left outer wall drops speed to 0
+    p1.x, p1.y, p1.angle, p1.speed = 14.5, 300.0, math.pi, 100.0
+    eng.step({"p1": Action(move=1), "p2": Action()})
+    assert abs(p1.speed) < 35.0
+    eng.step({"p1": Action(move=1), "p2": Action()})
+    assert abs(p1.speed) < 1e-3
+
+
+def test_hazard_purges_ground_powerups_and_spawns_only_in_safe_zone() -> None:
+    cfg = _two_player_config(
+        maze=MazeConfig(map_size="small"),
+        powerups=PowerUpConfig(enabled=True, first_spawn_delay=0.05, spawn_interval=0.05, max_on_map=2),
+        mode=ModeConfig(
+            mode_id="free_for_all",
+            ffa_round_duration_sec=20.0,
+            ffa_flood_window_sec=20.0,
+            ffa_flood_warning_sec=1.0,
+            ffa_final_showdown_window_sec=5.0,
+            ffa_flood_wave_safe_ratios=[0.50, 0.25],
+        ),
+    )
+    eng = SimulationEngine(cfg, seed=21)
+    # Advance until hazard cells appear
+    for _ in range(90):
+        cx, cy = eng.maze.cell_center(*eng.world.safe_center)
+        eng.world.tanks["p1"].x, eng.world.tanks["p1"].y = cx - 15.0, cy
+        eng.world.tanks["p2"].x, eng.world.tanks["p2"].y = cx + 15.0, cy
+        eng.step({"p1": Action(), "p2": Action()})
+        if eng.world.hazard_cells:
+            break
+
+    assert eng.world.hazard_cells
+    hz_cell = eng.world.hazard_cells[0]
+    hx, hy = eng.maze.cell_center(*hz_cell)
+    eng.world.powerups.append(PowerUpPickup(id="pu_haz", item_type="shield", slot="buff", x=hx, y=hy))
+
+    res = eng.step({"p1": Action(), "p2": Action()})
+    assert not any(p.id == "pu_haz" for p in eng.world.powerups)
+    assert any(ev["type"] == "powerup_destroyed_by_hazard" and ev["pickup_id"] == "pu_haz" for ev in res.events)
+
+    # Run several spawn cycles and confirm every spawned powerup is outside hazard_cells
+    hazard_set = set(eng.world.hazard_cells)
+    for _ in range(15):
+        eng.step({"p1": Action(), "p2": Action()})
+        hazard_set = set(eng.world.hazard_cells)
+        for p in eng.world.powerups:
+            assert eng.maze.world_to_cell(p.x, p.y) not in hazard_set
+
+
+def test_final_showdown_boundary_walls_and_overdrive() -> None:
+    cfg = _two_player_config(
+        maze=MazeConfig(map_size="small"),
+        physics=PhysicsConfig(bullet_speed=340.0, ammo_refill_interval=0.9, max_ammo=7),
+        mode=ModeConfig(
+            mode_id="free_for_all",
+            ffa_num_rounds=1,
+            ffa_round_duration_sec=20.0,
+            ffa_flood_window_sec=18.0,
+            ffa_flood_warning_sec=2.0,
+            ffa_final_showdown_window_sec=10.0,
+            ffa_final_showdown_blink_sec=1.0,
+            ffa_flood_wave_safe_ratios=[0.60, 0.30],
+            ffa_final_showdown_bullet_speed_mult=1.3,
+            ffa_final_showdown_refill_mult=0.5,
+        ),
+        powerups=PowerUpConfig(enabled=False),
+    )
+    eng = SimulationEngine(cfg, seed=77)
+    p1 = eng.world.tanks["p1"]
+    p2 = eng.world.tanks["p2"]
+
+    for _ in range(11 * 60):
+        cx, cy = eng.maze.cell_center(*eng.world.safe_center)
+        p1.x, p1.y = cx - 16.0, cy
+        p2.x, p2.y = cx + 16.0, cy
+        res = eng.step({"p1": Action(), "p2": Action()})
+        if eng.world.final_showdown:
+            break
+
+    assert eng.world.final_showdown
+    assert eng.world.walls_dissolved
+    # Solid boundary walls around the safe zone must be generated and present in world.walls & snapshot
+    assert len(eng.world.showdown_walls) > 0
+    assert all(w.wall_type == "solid" and not w.is_inner for w in eng.world.showdown_walls)
+    assert len(res.state_snapshot["showdown_walls"]) == len(eng.world.showdown_walls)
+    assert all(w in eng.world.walls for w in eng.world.showdown_walls)
+
+    # Overdrive bullet speed = 340 * 1.3 = 442 px/s
+    p1.angle = math.pi  # fire away from p2
+    p1.ammo = 7
+    p1.fire_cooldown = 0.0
+    eng.world.bullets.clear()
+    eng.step({"p1": Action(fire=True), "p2": Action()})
+    assert len(eng.world.bullets) == 1
+    b = eng.world.bullets[0]
+    assert abs(math.hypot(b.vx, b.vy) - 340.0 * 1.3) < 1e-2
+
+    # Overdrive ammo refill interval = 0.9 * 0.5 = 0.45s (27 ticks)
+    assert p1.ammo == 6
+    p1.ammo_refill_timer = 0.0
+    for _ in range(27):
+        eng.step({"p1": Action(), "p2": Action()})
+    assert p1.ammo == 7
 
 
 def test_initial_spawns_maximize_separation() -> None:
@@ -389,11 +555,12 @@ def test_ffa_wave_safe_ratios_schedule_and_empty_default() -> None:
         with pytest.raises(ValidationError):
             ModeConfig(ffa_flood_wave_safe_ratios=bad)
 
-    # Empty list falls back to [0.70, 0.50, 0.30]
+    # Empty list falls back to [0.70, 0.40, 0.20, 0.10]
     assert ModeConfig(ffa_flood_wave_safe_ratios=[]).ffa_flood_wave_safe_ratios == [
         0.70,
-        0.50,
-        0.30,
+        0.40,
+        0.20,
+        0.10,
     ]
 
     # Ratios are normalized to descending order

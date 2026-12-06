@@ -297,6 +297,17 @@ export function ArenaCanvas({
         ctx.lineTo(x2, y2);
         ctx.stroke();
       }
+      if (wallsDissolved && stateData?.showdown_walls && stateData.showdown_walls.length > 0) {
+        ctx.strokeStyle = '#2b303a';
+        for (const w of stateData.showdown_walls) {
+          const [x1, y1] = worldToCanvas(w.x1, w.y1, layout);
+          const [x2, y2] = worldToCanvas(w.x2, w.y2, layout);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
+      }
       ctx.restore();
 
       // 3.5 Subtle death markers on battlefield while tank is dead (FFA & DM respawn window)
@@ -330,7 +341,7 @@ export function ArenaCanvas({
         for (const p of stateData.powerups) {
           const [px, py] = worldToCanvas(p.x, p.y, layout);
           const color =
-            p.item_type === 'rapid_fire'
+            p.item_type === 'shotgun'
               ? '#ea580c'
               : p.item_type === 'shield'
                 ? '#0284c7'
@@ -355,22 +366,21 @@ export function ArenaCanvas({
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
 
-          if (p.item_type === 'rapid_fire') {
+          if (p.item_type === 'shotgun') {
             ctx.lineWidth = 1.4;
-            const shots: Array<[number, number]> = [
-              [-0.28, -0.32],
-              [0.22, 0.0],
-              [-0.28, 0.32],
+            const originX = -r * 0.52;
+            const rays: Array<[number, number]> = [
+              [r * 0.42, -r * 0.46],
+              [r * 0.54, 0],
+              [r * 0.42, r * 0.46],
             ];
-            for (const [sx, sy] of shots) {
-              const cx = sx * r;
-              const cy = sy * r;
+            for (const [tx, ty] of rays) {
               ctx.beginPath();
-              ctx.moveTo(cx - r * 0.34, cy);
-              ctx.lineTo(cx + r * 0.05, cy);
+              ctx.moveTo(originX, 0);
+              ctx.lineTo(tx - r * 0.14, ty * 0.85);
               ctx.stroke();
               ctx.beginPath();
-              ctx.arc(cx + r * 0.22, cy, Math.max(1.4, box * 0.08), 0, Math.PI * 2);
+              ctx.arc(tx, ty, Math.max(1.4, box * 0.08), 0, Math.PI * 2);
               ctx.fill();
             }
           } else if (p.item_type === 'shield') {
@@ -602,21 +612,28 @@ export function ArenaCanvas({
             ctx.restore();
           }
 
-          // Shield 3-arc ring
+          // Shield protective ring (solid full ring for 1 hit, segmented arcs for multi-hit)
           const shieldStacks = t.buffs?.find((b) => b.id === 'shield')?.stacks ?? 0;
           if (shieldStacks > 0) {
             const shieldR = cell * 0.27;
             ctx.save();
-            const totalArcs = Math.max(3, shieldStacks);
-            for (let s = 0; s < totalArcs; s++) {
-              const startA = -Math.PI / 2 + s * ((Math.PI * 2) / totalArcs) + 0.14;
-              const endA = startA + (Math.PI * 2) / totalArcs - 0.28;
-              ctx.strokeStyle = s < shieldStacks ? '#0284c7' : 'rgba(2, 132, 199, 0.18)';
-              ctx.lineWidth = s < shieldStacks ? 2.6 : 1.5;
-              ctx.lineCap = 'round';
+            ctx.strokeStyle = '#0284c7';
+            ctx.lineWidth = 2.6;
+            ctx.lineCap = 'round';
+            if (shieldStacks === 1) {
+              ctx.fillStyle = 'rgba(2, 132, 199, 0.10)';
               ctx.beginPath();
-              ctx.arc(px, py, shieldR, startA, endA);
+              ctx.arc(px, py, shieldR, 0, Math.PI * 2);
+              ctx.fill();
               ctx.stroke();
+            } else {
+              for (let s = 0; s < shieldStacks; s++) {
+                const startA = -Math.PI / 2 + s * ((Math.PI * 2) / shieldStacks) + 0.14;
+                const endA = startA + (Math.PI * 2) / shieldStacks - 0.28;
+                ctx.beginPath();
+                ctx.arc(px, py, shieldR, startA, endA);
+                ctx.stroke();
+              }
             }
             ctx.restore();
           }
@@ -681,8 +698,8 @@ export function ArenaCanvas({
 
           let fillColor = t.color;
           let redOverlayAlpha = 0;
-          let strokeColor = t.active_weapon?.id === 'rapid_fire' ? '#ea580c' : '#1f2937';
-          let hullLineWidth = t.active_weapon?.id === 'rapid_fire' ? 2.2 : 1.6;
+          let strokeColor = t.active_weapon?.id === 'shotgun' ? '#ea580c' : '#1f2937';
+          let hullLineWidth = t.active_weapon?.id === 'shotgun' ? 2.2 : 1.6;
 
           if (inFlashWindow) {
             const p = hitActive ? Math.min(1, hitAgeSec / 0.2) : 0.2;
@@ -856,6 +873,68 @@ export function ArenaCanvas({
           ctx.fillStyle = readableColor;
           ctx.fillText(t.name, px, py - labelOffsetY);
           ctx.restore();
+
+          // Held inventory item mini-badge below tank (visible to all)
+          if (t.held_item && t.held_item.remaining_time > 0) {
+            const itemType = t.held_item.id;
+            const badgeColor =
+              itemType === 'shotgun'
+                ? '#ea580c'
+                : itemType === 'shield'
+                  ? '#0284c7'
+                  : itemType === 'laser'
+                    ? '#db2777'
+                    : '#52525b';
+            const badgeR = Math.max(5.5, Math.min(8, cell * 0.1));
+            const bx = px + cell * 0.22;
+            const by = py + cell * 0.22;
+            ctx.save();
+            ctx.translate(bx, by);
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = badgeColor;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(0, 0, badgeR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = badgeColor;
+            ctx.strokeStyle = badgeColor;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            if (itemType === 'shotgun') {
+              ctx.lineWidth = 1.1;
+              for (const [tx, ty] of [
+                [badgeR * 0.45, -badgeR * 0.42],
+                [badgeR * 0.55, 0],
+                [badgeR * 0.45, badgeR * 0.42],
+              ] as const) {
+                ctx.beginPath();
+                ctx.moveTo(-badgeR * 0.48, 0);
+                ctx.lineTo(tx, ty);
+                ctx.stroke();
+              }
+            } else if (itemType === 'shield') {
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.moveTo(0, -badgeR * 0.52);
+              ctx.lineTo(badgeR * 0.45, -badgeR * 0.25);
+              ctx.lineTo(badgeR * 0.35, badgeR * 0.2);
+              ctx.lineTo(0, badgeR * 0.52);
+              ctx.lineTo(-badgeR * 0.35, badgeR * 0.2);
+              ctx.lineTo(-badgeR * 0.45, -badgeR * 0.25);
+              ctx.closePath();
+              ctx.stroke();
+            } else if (itemType === 'laser') {
+              ctx.lineWidth = 1.25;
+              ctx.beginPath();
+              ctx.moveTo(-badgeR * 0.48, badgeR * 0.35);
+              ctx.lineTo(0, -badgeR * 0.42);
+              ctx.lineTo(badgeR * 0.48, badgeR * 0.28);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
         }
       }
 

@@ -14,9 +14,11 @@ from ._combat import (
     effective_hp,
     get_enemies,
     has_laser_ready,
-    has_rapid_fire,
     has_shield,
+    has_shotgun,
+    held_item_id,
     is_charging_laser,
+    should_activate_held_item,
     solve_best_bullet_shot,
     solve_best_laser_shot,
 )
@@ -48,19 +50,26 @@ class MasterBot(BaseBot):
 
     def _powerup_value(self, pu: PowerUpView, obs: Observation, is_ffa: bool) -> float:
         me = obs.self_tank
+        held = held_item_id(obs)
+        # Avoid overwriting an already-held valuable item unless it's about to expire
+        held_fresh = me.held_item is not None and me.held_item.remaining_time > 5.0
         hp_low = me.hp <= 1 and has_shield(me) == 0
         if pu.item_type == "shield":
-            if has_shield(me) >= 2:
-                return 0.3
-            return 2.5 if (is_ffa or hp_low) else 1.6
+            if held == "shield" and held_fresh:
+                return 0.2
+            if held == "laser" and held_fresh and not hp_low:
+                return 0.4
+            return 2.4 if (is_ffa or hp_low) else 1.6
         if pu.item_type == "laser":
-            if has_laser_ready(obs):
+            if held == "laser" and held_fresh:
                 return 0.15
-            return 2.3 if is_ffa else 2.2
-        if pu.item_type == "rapid_fire":
-            if has_rapid_fire(obs):
+            return 2.4 if is_ffa else 2.2
+        if pu.item_type == "shotgun":
+            if (held == "shotgun" and held_fresh) or has_shotgun(obs):
+                return 0.3
+            if held == "laser" and held_fresh:
                 return 0.35
-            return 1.8 if is_ffa else 2.5
+            return 2.0 if is_ffa else 2.5
         return 1.0
 
     def _select_primary_enemy(
@@ -108,8 +117,8 @@ class MasterBot(BaseBot):
         tol = max(0.075, min(0.20, hit_half_ang))
         if not shot.is_direct:
             tol = max(0.07, min(0.11, tol))
-        if has_rapid_fire(obs):
-            tol = max(tol, 0.13)
+        if has_shotgun(obs):
+            tol = max(tol, 0.16)
         return abs(wrap_angle(shot.angle - me.angle)) <= tol
 
     def act(self, obs: Observation) -> Action:
@@ -183,12 +192,11 @@ class MasterBot(BaseBot):
                     deadline=deadline,
                 )
                 if (
-                    fire_ready
-                    and shot is not None
+                    shot is not None
                     and safe_charge
                     and abs(wrap_angle(shot.angle - me.angle)) < 0.06
                 ):
-                    return Action(move=0, turn=0, fire=True)
+                    return Action(move=0, turn=0, fire=False, use_item=True)
             else:
                 # Zero-latency snap shot on current heading (direct OR up to 2 bounces!)
                 snap = (
@@ -223,6 +231,15 @@ class MasterBot(BaseBot):
                     )
                     if fire_ready and shot is not None and self._should_fire_bullet(obs, shot, is_dm):
                         want_fire = True
+
+        want_use_item = should_activate_held_item(
+            obs,
+            self.nav,
+            self.params,
+            enemies,
+            under_threat=(threat.immediate_danger or bool(threat.laser_threats)),
+            has_shot_opportunity=want_fire,
+        )
 
         # 3. Mode-aware tactical goal selection
         gx, gy = self.nav.center_of(obs.safe_center)
@@ -281,7 +298,7 @@ class MasterBot(BaseBot):
             else:
                 # Deathmatch: relentless hunting
                 gx, gy = primary.x, primary.y
-                ideal_dist = cs * (1.3 if (has_rapid_fire(obs) or has_shield(me) > 0 or no_self_dmg) else 1.65)
+                ideal_dist = cs * (1.3 if (has_shotgun(obs) or has_shield(me) > 0 or no_self_dmg) else 1.65)
 
         wx, wy = self.nav.next_waypoint(
             me.x,
@@ -324,7 +341,7 @@ class MasterBot(BaseBot):
                 enemy_positions=enemy_positions,
                 ideal_enemy_dist=ideal_dist,
             )
-            return Action(move=move, turn=turn, fire=want_fire)  # type: ignore[arg-type]
+            return Action(move=move, turn=turn, fire=want_fire, use_item=want_use_item)  # type: ignore[arg-type]
 
         # 5. Crisp offensive aim lock & spacing when we have a shot solution
         if shot is not None and not in_danger:
@@ -332,7 +349,7 @@ class MasterBot(BaseBot):
             # In Deathmatch or during early cooldown on a bank shot, keep chasing instead of stalling
             if (not fire_ready) and (not shot.is_direct) and me.fire_cooldown > 0.09:
                 move, turn = steer_to_point(me.x, me.y, me.angle, wx, wy, allow_reverse=True)
-                return Action(move=move, turn=turn, fire=False)  # type: ignore[arg-type]
+                return Action(move=move, turn=turn, fire=False, use_item=want_use_item)  # type: ignore[arg-type]
 
             turn = 1 if diff > 0.045 else (-1 if diff < -0.045 else 0)
             target_e = next((e for e in non_invuln if e.id == shot.target_id), None)
@@ -351,13 +368,13 @@ class MasterBot(BaseBot):
                         and is_ffa
                         and ed < cs * 1.55
                         and abs(diff) < 0.65
-                        and not has_rapid_fire(obs)
+                        and not has_shotgun(obs)
                     ):
                         move = -1
-                    elif ed < cs * 0.95 and abs(diff) < 0.65 and not has_rapid_fire(obs):
+                    elif ed < cs * 0.95 and abs(diff) < 0.65 and not has_shotgun(obs):
                         move = -1
-            return Action(move=move, turn=turn, fire=want_fire)  # type: ignore[arg-type]
+            return Action(move=move, turn=turn, fire=want_fire, use_item=want_use_item)  # type: ignore[arg-type]
 
         # 6. Smooth tactical movement
         move, turn = steer_to_point(me.x, me.y, me.angle, wx, wy, allow_reverse=True)
-        return Action(move=move, turn=turn, fire=want_fire)  # type: ignore[arg-type]
+        return Action(move=move, turn=turn, fire=want_fire, use_item=want_use_item)  # type: ignore[arg-type]

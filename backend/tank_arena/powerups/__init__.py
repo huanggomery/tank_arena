@@ -1,8 +1,8 @@
 from .base import BasePowerUp, PowerUpRegistry
 from .builtins import (
     LaserPowerUp,
-    RapidFirePowerUp,
     ShieldPowerUp,
+    ShotgunPowerUp,
     register_builtin_powerups,
 )
 
@@ -10,7 +10,7 @@ __all__ = [
     "BasePowerUp",
     "LaserPowerUp",
     "PowerUpRegistry",
-    "RapidFirePowerUp",
     "ShieldPowerUp",
+    "ShotgunPowerUp",
     "register_builtin_powerups",
 ]

@@ -101,7 +101,7 @@ export function TopBar({
       <div className="flex items-center gap-2 shrink-0">
         {finalShowdown && (
           <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-red-600 text-white">
-            FINAL SHOWDOWN
+            FINAL SHOWDOWN · 狂暴
           </span>
         )}
         <span

@@ -105,11 +105,15 @@ def effective_hp(tank: TankView) -> int:
     return tank.hp + has_shield(tank)
 
 
+def held_item_id(obs: Observation) -> str | None:
+    hi = obs.self_tank.held_item
+    if hi is None or hi.remaining_time <= 0.0:
+        return None
+    return hi.id
+
+
 def has_laser_ready(obs: Observation) -> bool:
-    aw = obs.self_tank.active_weapon
-    if aw is None or aw.id != "laser":
-        return False
-    return aw.charge_timer <= 0.0 and (aw.charges is None or aw.charges > 0)
+    return held_item_id(obs) == "laser" and not is_charging_laser(obs)
 
 
 def is_charging_laser(obs: Observation) -> bool:
@@ -117,9 +121,9 @@ def is_charging_laser(obs: Observation) -> bool:
     return aw is not None and aw.id == "laser" and aw.charge_timer > 0.0
 
 
-def has_rapid_fire(obs: Observation) -> bool:
+def has_shotgun(obs: Observation) -> bool:
     aw = obs.self_tank.active_weapon
-    return aw is not None and aw.id == "rapid_fire" and aw.remaining_time > 0.0
+    return aw is not None and aw.id == "shotgun" and aw.remaining_time > 0.0
 
 
 def can_fire_now(obs: Observation) -> bool:
@@ -128,7 +132,54 @@ def can_fire_now(obs: Observation) -> bool:
         return False
     if me.fire_cooldown > 0.0:
         return False
-    return me.ammo > 0 or has_laser_ready(obs)
+    return me.ammo > 0
+
+
+def should_activate_held_item(
+    obs: Observation,
+    nav: MazeNav,
+    params: BotParams,
+    enemies: Sequence[TankView],
+    *,
+    under_threat: bool = False,
+    has_shot_opportunity: bool = False,
+) -> bool:
+    """Decide whether to activate a held non-laser item (shield or shotgun) now."""
+    me = obs.self_tank
+    hi = me.held_item
+    if hi is None or hi.remaining_time <= 0.0 or is_charging_laser(obs):
+        return False
+
+    cs = nav.cell_size
+    if hi.id == "shield":
+        if has_shield(me) > 0:
+            return hi.remaining_time <= 0.8
+        if under_threat or hi.remaining_time <= 1.2:
+            return True
+        for e in enemies:
+            d = math.hypot(e.x - me.x, e.y - me.y)
+            if d < cs * 2.2 and nav.has_los(me.x, me.y, e.x, e.y):
+                return True
+        return False
+
+    if hi.id == "shotgun":
+        if has_shotgun(obs):
+            return hi.remaining_time <= 0.8
+        if hi.remaining_time <= 1.2:
+            return True
+        if me.ammo <= 0:
+            return False
+        if has_shot_opportunity:
+            return True
+        for e in enemies:
+            if e.invuln:
+                continue
+            d = math.hypot(e.x - me.x, e.y - me.y)
+            if d < cs * 3.2 and nav.has_los(me.x, me.y, e.x, e.y):
+                return True
+        return False
+
+    return False
 
 
 def solve_intercept_time(
