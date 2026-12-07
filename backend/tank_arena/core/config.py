@@ -119,7 +119,7 @@ class ModeConfig(BaseModel):
     ffa_poison_damage: int = Field(default=1, ge=1)
     ffa_final_showdown_window_sec: float = Field(default=10.0, ge=0.0)
     ffa_final_showdown_blink_sec: float = Field(default=2.0, ge=0.0)
-    ffa_final_showdown_bullet_speed_mult: float = Field(default=1.3, gt=0.0)
+    ffa_final_showdown_bullet_speed_mult: float = Field(default=1.5, gt=0.0)
     ffa_final_showdown_refill_mult: float = Field(default=0.5, gt=0.0)
 
     @field_validator("ffa_flood_wave_safe_ratios")

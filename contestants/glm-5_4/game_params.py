@@ -85,7 +85,7 @@ class GameParams:
     ffa_poison_damage: int = 1
     ffa_final_showdown_window_sec: float = 10.0
     ffa_final_showdown_blink_sec: float = 2.0
-    ffa_final_showdown_bullet_speed_mult: float = 1.3
+    ffa_final_showdown_bullet_speed_mult: float = 1.5
     ffa_final_showdown_refill_mult: float = 0.5
 
     # --- Mode: Deathmatch ---

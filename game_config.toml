@@ -85,7 +85,7 @@ ffa_poison_tick_interval = 0.5    # 毒圈持续伤害触发间隔 (s)
 ffa_poison_damage = 1             # 每次毒圈造成的伤害值
 ffa_final_showdown_window_sec = 10.0 # 回合倒计时剩余多少秒时溶解内墙、生成安全区围墙并进入 FINAL SHOWDOWN 狂暴 (s)
 ffa_final_showdown_blink_sec = 2.0  # FINAL SHOWDOWN 开始前提前多久开始内墙闪烁预警 (s)
-ffa_final_showdown_bullet_speed_mult = 1.3 # FINAL SHOWDOWN 狂暴子弹速度倍率 (+30%)
+ffa_final_showdown_bullet_speed_mult = 1.5 # FINAL SHOWDOWN 狂暴子弹速度倍率 (+50%)
 ffa_final_showdown_refill_mult = 0.5       # FINAL SHOWDOWN 狂暴弹药装填间隔倍率 (减半)
 
 # --- 大乱斗常规与计分参数 ---
