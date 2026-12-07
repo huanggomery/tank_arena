@@ -47,8 +47,9 @@ Tank Arena 采用**确定性仿真内核与表现层解耦**的分层架构：
 
 ---
 
-## 3. 当前已实现状态（Phase 1）
+## 3. 当前已实现状态（Phase 1 & Phase 2）
 
+### Phase 1：仿真内核、Bot 沙箱与实时 Web 平台
 - [x] 确定性 60Hz 仿真引擎、DFS 环路迷宫、Swept CCD 反弹物理、最远点出生采样
 - [x] `free_for_all`（多小局 + 4 波 BFS 缩圈 + FINAL SHOWDOWN 安全区围墙与狂暴）与 `deathmatch`（限时无限复活）
 - [x] 可插拔道具（1 格道具栏主动触发）：`shotgun`、`shield`、`laser`
@@ -56,15 +57,21 @@ Tank Arena 采用**确定性仿真内核与表现层解耦**的分层架构：
 - [x] FastAPI + WebSocket 实时服务端、60Hz gzip 全帧录制与删除接口
 - [x] Web 前端：主界面、模式配置、通用配置与双人自定义键位、实时战场渲染、赛后数据总览、回放中心与逐帧播放器
 
+### Phase 2：强化学习训练环境（`backend/tank_arena/rl/`）
+采用**纯客观仿真 + 完全可自定义钩子**的解耦设计，不内置主观默认观测编码或奖励塑形，不绑定任何 RL 算法或深度学习框架：
+- [x] **`TankArenaParallelEnv`**（`PettingZoo ParallelEnv`）：多智能体并行环境，支持 `free_for_all` 与 `deathmatch`、2~8 名智能体、`frame_skip`、确定性随机种子、单局/多局模式，以及共享或按智能体异构配置的 `obs_encoder` / `reward_fn` / `action_adapter`。
+- [x] **`TankArenaGymEnv`**（`Gymnasium Env`）：单智能体训练环境，支持挂载内置基线、参赛者 Bot、自定义回调或 `RLBotAdapter` 历史快照作为进程内无 `BotGuard` 开销对手，并提供 `set_opponents()` 热切换。
+- [x] **纯自定义接口与客观动作适配**：
+  - `obs_encoder=None` 时直接返回与普通参赛者完全一致的原生 `Observation`（附 `RawObservationSpace`）；传入自定义 `ObservationEncoder`（或 `CallableObservationEncoder`）后自动委托 `observation_space`，可直接接入 Gymnasium/PettingZoo 生态。
+  - `reward_fn=None` 时返回中性 `0.0`，通过 `RewardContext` 与 `info` 完整透传每步（含 `frame_skip` 聚合后的）客观事件、前后观测与 `StepResult`，由训练方自由定义奖励函数。
+  - 客观动作空间支持 `MultiDiscrete([3, 3, 2, 2])`（默认）、`Discrete(36)` 与原生 `Action`（`raw`），并在 `info["action_availability"]` 中暴露客观物理可用状态。
+- [x] **`RLBotAdapter(BaseBot)`**：复用训练方的 `obs_encoder`、`action_adapter` 与 `frame_skip`（并支持 `__init__` 内预热 `warmup_obs` 与每局 `reset()` 钩子），将训练好的策略零偏差部署到 `contestants/`、Web 实时对战与 `arena-cli`。
+- [x] **基线示范轨迹采集与 RL 参赛者脚手架**：新增 `iter_bot_transitions` / `collect_bot_rollouts` 支持模仿学习（BC / Offline RL）与 DAgger 冷启动；支持 `arena-cli init-contestant <name> --type rl` 一键生成含 `RL_GUIDE.md`、`train.py`、`checkpoints/` 与 `RLBotAdapter` 入口的独立工作区，并由 `sync-contestants` 自动同步托管文档。
+- [x] **内核无损提速**：`SimulationEngine.step(..., build_snapshot=False)` 跳过无头训练时的 WebSocket 快照构造，并在 `get_walls_view()` 中按墙体签名缓存不可变 `WallView`。
+
 ---
 
 ## 4. 后续待完成规划
-
-### Phase 2：强化学习环境封装（待开发）
-内核已完全解耦 Web 与时钟，下一步可在 `backend/tank_arena/` 下新增 `rl/` 模块：
-- **`PettingZoo ParallelEnv`**：多智能体并行接口，支持全对战自博弈（Self-Play）与异构策略对抗。
-- **`Gymnasium Env`**：单智能体训练接口，可挂载内置基线或历史快照对手。
-- **观测与奖励适配器**：将 `Observation` 转换为定长张量/局部射线特征，并提供可配置的稀疏/稠密奖励塑形（击杀、躲避、控图、存活）。
 
 ### Phase 3：爆破模式与高阶玩法（待开发）
 当前内核数据类型与生命周期已为爆破模式预留了以下扩展钩子（详见 `core/types.py`、`sdk/models.py`、`modes/base.py`）：

@@ -56,12 +56,15 @@
 项目内置低/中/高三档基线 Bot：`baseline_novice`（新手）、`baseline_expert`（专家）、`baseline_master`（大师），并通过 `arena-cli` 为参赛者生成独立工作区：
 
 ```bash
-# 在 contestants/<name>/ 下生成双模式策略骨架与配置托管文件：
+# 在 contestants/<name>/ 下生成普通策略双模式骨架与配置托管文件：
 #   选手编写：bot_free_for_all.py、bot_deathmatch.py、shared.py
 #   平台同步：SDK_SPEC.md、game_params.py、arena_physics.py、test_local.py、review_matches.py
 uv run arena-cli init-contestant my_bot
 
-# 修改 game_config.toml 后，一键同步更新所有参赛者目录的托管文件（绝不覆盖选手策略代码）
+# 或生成强化学习（RL）参赛者工作区（额外提供 RL_GUIDE.md、train.py、checkpoints/ 与 RLBotAdapter 入口）：
+uv run arena-cli init-contestant my_rl_bot --type rl
+
+# 修改 game_config.toml 后，一键同步更新所有参赛者目录的托管文件（绝不覆盖选手策略代码与权重）
 uv run arena-cli sync-contestants
 
 # 本地全员镜像自测（默认 4 个自身实例对战，战报存入 self_test_logs/，不污染全局 replays/）
@@ -102,6 +105,7 @@ tank_arena/
 │   │   ├── powerups/      # 可插拔道具系统（shotgun / shield / laser）
 │   │   ├── bots/          # 内置基线 Bot
 │   │   ├── controllers/   # Bot 自动发现、热重载与超时熔断沙箱
+│   │   ├── rl/            # PettingZoo ParallelEnv / Gymnasium Env / RLBotAdapter
 │   │   ├── replay/        # 60Hz 全帧压缩录制与无头对战运行器
 │   │   ├── cli/           # arena-cli 命令行工具与选手脚手架
 │   │   └── server/        # FastAPI REST + WebSocket 实时服务端
@@ -117,9 +121,41 @@ tank_arena/
 
 ---
 
+## 强化学习环境（Phase 2）
+
+安装 RL 可选依赖（`gymnasium` + `pettingzoo`）：
+
+```bash
+uv sync --extra rl
+```
+
+`tank_arena.rl` 提供纯客观、完全可自定义的训练环境（不内置主观默认观测编码和奖励塑形）：
+- **`TankArenaParallelEnv`**（PettingZoo `ParallelEnv`）：多智能体并行自博弈环境。
+- **`TankArenaGymEnv`**（Gymnasium `Env`）：单智能体环境，支持内置基线、参赛者 Bot、自定义回调或 `RLBotAdapter` 快照对手与 `set_opponents()` 热切换。
+- **`iter_bot_transitions` / `collect_bot_rollouts`**：进程内驱动内置基线 Bot 流式采集客观 `Transition` 示范轨迹，方便做模仿学习（BC / DAgger / Offline RL）冷启动后再接入强化学习微调。
+- **`RLBotAdapter(BaseBot)`**：复用训练方的 `obs_encoder`、`action_adapter` 与 `frame_skip`，直接将策略部署回 `contestants/` 参与实时对战与 60Hz 回放。
+- **一键创建 RL 参赛者目录**：`uv run arena-cli init-contestant <name> --type rl` 自动生成 `RL_GUIDE.md`、`train.py`、`checkpoints/` 及基于 `RLBotAdapter` 的双模式入口骨架。
+
+```python
+from tank_arena.rl import TankArenaGymEnv, TankArenaParallelEnv, RewardContext
+
+# 单智能体环境：默认返回原生 Observation 与 0.0 奖励，由训练方通过 obs_encoder / reward_fn 自由定制
+env = TankArenaGymEnv(
+    mode_id="free_for_all",
+    opponents=("baseline_novice",),
+    obs_encoder=my_encoder,      # 可选：实现 observation_space 与 encode(obs)
+    reward_fn=my_reward_fn,      # 可选：(ctx: RewardContext) -> float
+    action_adapter="multi_discrete",  # "multi_discrete" | "discrete" | "raw" | 自定义 ActionAdapter
+    frame_skip=4,
+)
+obs, info = env.reset(seed=42)
+obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+```
+
+---
+
 ## 后续规划
 
-- **Phase 2（强化学习环境）**：基于现有确定性 `SimulationEngine` 封装 `PettingZoo ParallelEnv` 与 `Gymnasium Env` 接口，支持高吞吐无头自博弈训练。
 - **Phase 3（爆破模式与扩展）**：基于内核预留的 `team_id`、观测过滤钩子与可破坏墙体/区域目标接口，扩展 2D 射线战争迷雾与 A/B 包点爆破玩法。
 
 详细系统设计与待扩展接口请参阅 [docs/DESIGN.md](docs/DESIGN.md)。

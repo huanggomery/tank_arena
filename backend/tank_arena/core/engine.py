@@ -87,6 +87,8 @@ class SimulationEngine:
         )
         self._step_events: list[GameEvent] = []
         self._laser_flashes: list[_LaserFlash] = []
+        self._cached_wall_views: list[WallView] | None = None
+        self._cached_walls_sig: tuple[int, bool, int, int] | None = None
         self.reset(seed=self.seed)
 
     def reset(self, seed: int | None = None) -> dict[str, Any]:
@@ -180,6 +182,8 @@ class SimulationEngine:
         self.world.events = []
         self._step_events = []
         self._laser_flashes = []
+        self._cached_wall_views = None
+        self._cached_walls_sig = None
 
         # Spawn all tanks on well-separated random cells (farthest-point sampling)
         chosen_cells = self._select_well_separated_spawns(len(self.world.tanks))
@@ -638,7 +642,12 @@ class SimulationEngine:
 
         self.world.bullets = kept
 
-    def step(self, actions: dict[str, Action] | None = None) -> StepResult:
+    def step(
+        self,
+        actions: dict[str, Action] | None = None,
+        *,
+        build_snapshot: bool = True,
+    ) -> StepResult:
         if self.world.round_over:
             standings = self.mode.compute_standings(self.world, self.config)
             return StepResult(
@@ -654,7 +663,7 @@ class SimulationEngine:
                 match_over=self.world.match_over,
                 events=[],
                 standings=standings,
-                state_snapshot=self.build_state_snapshot(standings, []),
+                state_snapshot=self.build_state_snapshot(standings, []) if build_snapshot else {},
             )
 
         phys = self.config.physics
@@ -803,7 +812,7 @@ class SimulationEngine:
 
         standings = self.mode.compute_standings(self.world, self.config)
         event_dicts = [ev.to_dict() for ev in self._step_events]
-        snapshot = self.build_state_snapshot(standings, event_dicts)
+        snapshot = self.build_state_snapshot(standings, event_dicts) if build_snapshot else {}
 
         return StepResult(
             tick=self.world.tick,
@@ -822,16 +831,20 @@ class SimulationEngine:
         )
 
     def get_walls_view(self) -> list[WallView]:
-        return [
-            WallView(
-                x1=w.x1,
-                y1=w.y1,
-                x2=w.x2,
-                y2=w.y2,
-                wall_type=w.wall_type,
-            )
-            for w in self.world.walls
-        ]
+        sig = self.get_walls_signature()
+        if self._cached_wall_views is None or self._cached_walls_sig != sig:
+            self._cached_wall_views = [
+                WallView(
+                    x1=w.x1,
+                    y1=w.y1,
+                    x2=w.x2,
+                    y2=w.y2,
+                    wall_type=w.wall_type,
+                )
+                for w in self.world.walls
+            ]
+            self._cached_walls_sig = sig
+        return list(self._cached_wall_views)
 
     def get_walls_signature(self) -> tuple[int, bool, int, int]:
         return (

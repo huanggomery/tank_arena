@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Literal
 
 from tank_arena.controllers.loader import CONTESTANT_REQUIRED_MODES, bot_filename_for_mode
 from tank_arena.core.config import MatchConfig, MazeConfig, load_match_config
 
 VALID_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
+ContestantType = Literal["standard", "rl"]
+CONTESTANT_TYPES: tuple[str, ...] = ("standard", "rl")
 
 MANAGED_FILES: tuple[str, ...] = (
     "SDK_SPEC.md",
@@ -17,10 +19,21 @@ MANAGED_FILES: tuple[str, ...] = (
     "review_matches.py",
 )
 
+RL_GUIDE_FILENAME = "RL_GUIDE.md"
+RL_MANAGED_FILES: tuple[str, ...] = (*MANAGED_FILES, RL_GUIDE_FILENAME)
+
 USER_STARTER_FILES: tuple[str, ...] = (
     bot_filename_for_mode("free_for_all"),
     bot_filename_for_mode("deathmatch"),
     "shared.py",
+)
+
+RL_USER_STARTER_FILES: tuple[str, ...] = (
+    bot_filename_for_mode("free_for_all"),
+    bot_filename_for_mode("deathmatch"),
+    "shared.py",
+    "train.py",
+    "checkpoints/.gitkeep",
 )
 
 
@@ -1233,7 +1246,488 @@ if __name__ == "__main__":
 '''
 
 
-def _write_managed_files(target_dir: Path, name: str, cfg: MatchConfig, *, dry_run: bool = False) -> list[str]:
+def _rl_guide_md(name: str, cfg: MatchConfig) -> str:
+    large_c, large_r = MazeConfig.MAZE_PRESETS["large"]
+    md = cfg.mode
+    return f"""# Tank Arena RL 参赛者开发与训练指南（选手：`{name}`）
+
+> 本文档由平台自动生成与同步（请勿手动修改），与 `SDK_SPEC.md` 互补：
+> - **游戏规则、正式赛固定赛制、SDK 只读模型与底层物理判定**请先阅读 `SDK_SPEC.md`；
+> - **本文档专注介绍 RL 训练环境接口、模仿学习接入、部署加载约束与 15ms 实战延迟优化**，不限定任何具体的观测编码、奖励函数、网络结构或强化学习算法。
+
+---
+
+## 一、目录分工与参赛约束
+
+### 1.1 工作区目录结构
+```text
+./
+├── bot_free_for_all.py    # 【你来编写】大乱斗 (free_for_all) 实战入口（基于 RLBotAdapter）
+├── bot_deathmatch.py      # 【你来编写】个人竞技 (deathmatch) 实战入口（基于 RLBotAdapter）
+├── shared.py              # 【你来编写】自定义 ObservationEncoder、RewardFn、推理策略与权重加载
+├── train.py               # 【你来编写】训练 / 模仿学习入口脚本（写入权重到 checkpoints/）
+├── checkpoints/           # 【你的产出】训练好的模型权重目录（.npz / .pt / .onnx 等自选）
+├── SDK_SPEC.md            # 【平台托管】游戏规则、赛制参数、SDK 与物理引擎规范（只读）
+├── RL_GUIDE.md            # 【平台托管】本 RL 开发指南（只读）
+├── game_params.py         # 【平台托管】赛季参数快照与配置解析（只读）
+├── arena_physics.py       # 【平台托管】1:1 底层物理与判定函数（只读）
+├── test_local.py          # 【平台托管】本地自测与 15ms 延迟诊断工具（只读）
+├── review_matches.py      # 【平台托管】战报复盘与 0.5s 棋谱分析脚本（只读）
+└── self_test_logs/        # 【自动生成】本地自测战报目录
+```
+
+### 1.2 公平性与加载器规范（必读）
+1. **公平训练边界**：
+   - **允许**：使用自博弈（Self-Play / 历史权重快照）以及平台内置基线（`noop`、`baseline_novice`、`baseline_expert`、`baseline_master`）作为陪练或模仿学习示范来源。
+   - **禁止**：读取、导入或采集 `contestants/` 目录下其他参赛者的代码与对战轨迹。
+2. **平台热加载器 3 条铁律**：
+   - `bot_free_for_all.py` 和 `bot_deathmatch.py` 中**必须直接定义** `BaseBot`（或 `RLBotAdapter`）的具体子类，不能仅导入或赋别名；
+   - 同目录模块（如 `from shared import ...`）**必须在文件顶层导入**，禁止在 `act()` 内延迟导入（加载器执行完模块后会恢复隔离的 `sys.path` 与 `sys.modules`）；
+   - 权重路径**必须**基于 `Path(__file__).resolve().parent / "checkpoints"` 解析，切勿依赖当前工作目录 `cwd`。
+
+---
+
+## 二、`tank_arena.rl` 环境接口速查
+
+### 2.1 安装环境依赖
+运行训练或环境脚本前，确保已安装平台的 RL 可选依赖（`gymnasium` + `pettingzoo`）：
+```bash
+uv sync --extra rl
+```
+深度学习框架（PyTorch / JAX / MLX / ONNX Runtime 等）完全由选手按需选用。
+
+### 2.2 纯客观、完全可自定义原则
+`tank_arena.rl` **不内置主观默认观测编码和奖励塑形**：
+- `obs_encoder=None` 时，环境直接返回与普通参赛者完全一致的只读 `Observation`（空间为 `RawObservationSpace`）；传入自定义 `ObservationEncoder` 后，环境的 `observation_space` 自动委托给编码器，可直接通过 Gymnasium `check_env` / PettingZoo `parallel_api_test` 并接入任意标准 RL 库。
+- `reward_fn=None` 时，环境每步返回中性 `0.0`，并通过 `RewardContext` 与 `info` 提供完整客观事件与状态；传入自定义 `reward_fn(ctx: RewardContext) -> float` 即可实现任意稀疏或稠密奖励。
+
+### 2.3 核心组件一览
+
+| 组件 | 用途 | 关键参数 / 方法 |
+|---|---|---|
+| `TankArenaGymEnv` | 单智能体 `Gymnasium Env` | `mode_id`, `opponents=(...)`, `obs_encoder`, `reward_fn`, `action_adapter`, `frame_skip`, `single_round`, `max_steps`, `include_raw_obs_in_info`；支持 `set_opponents(...)` 随时热切换对手池 |
+| `TankArenaParallelEnv` | 多智能体 `PettingZoo ParallelEnv` | `mode_id`, `num_agents`, `obs_encoder` / `reward_fn` / `action_adapter`（支持全体共享或 `{{agent_id: ...}}` 异构字典）, `frame_skip`, `single_round`, `max_steps` |
+| `BaseObservationEncoder` / `CallableObservationEncoder` | 自定义观测编码协议 | 实现 `observation_space`、`encode(obs: Observation)` 及可选每局 `reset(map_info, config)`（推荐在此缓存静态迷宫图/墙体） |
+| `RewardContext` & `BaseRewardCalculator` | 自定义奖励协议 | 每步传入 `agent_id`, `prev_obs`, `action`, `next_obs`, `events`（已跨 `frame_skip` 聚合）, `step_result`, `terminated`, `truncated`, `ticks_elapsed`, `round_over`, `match_over`, `round_winner_id` |
+| `ActionAdapter` | 客观动作空间映射 | `"multi_discrete"`（默认 `MultiDiscrete([3, 3, 2, 2])`）、`"discrete"`（`Discrete(36)`）、`"raw"`（原生 `Action`）或自定义子类；`info["action_availability"]` 提供 `alive / is_charging / can_move / can_fire / can_use_item` 客观掩码 |
+| `RLBotAdapter(BaseBot)` | 零偏差实战部署桥接 | 复用训练时的 `obs_encoder`、`action_adapter`、`frame_skip`，支持 `__init__` 内 `warmup_obs` 预热与 `on_round_start()` 状态重置（含调用 `policy.reset()`） |
+| `iter_bot_transitions` / `collect_bot_rollouts` | 基线示范轨迹采集 | 进程内高速驱动内置基线，自动管理 `on_round_start`、`frame_skip` 与 `action_adapter.encode`，流式产出 `Transition` |
+
+### 2.4 回合结束语义（`terminated` vs `truncated`）
+- **`free_for_all`**：阵亡、分出唯一胜者或同归于尽 → `terminated=True`；倒计时归零且仍剩 `>= 2` 人存活（平局）→ `truncated=True`。单智能体 `GymEnv` 在 `single_round=True` 下本方阵亡即刻终止回合。
+- **`deathmatch`**：阵亡后自动复活，不触发 `terminated`；仅当倒计时归零时 `terminated=True`。
+- 达到人工设置的 `max_steps` 上限时，统一标记 `terminated=False, truncated=True`。
+
+---
+
+## 三、模仿学习（BC / DAgger）→ 强化学习微调指南
+
+> **注意**：`replays/*.replay.json` 与 `*.frames.json.gz` 仅保存视觉状态帧，**不包含逐帧 `Action`**，不能直接用于行为克隆（BC）。请通过 `tank_arena.rl` 实时驱动内置基线采集客观示范轨迹。
+
+### 3.1 离线行为克隆（BC）/ Offline RL 轨迹采集
+```python
+from tank_arena.rl import iter_bot_transitions
+from shared import ACTION_ADAPTER, FRAME_SKIP, ContestantObsEncoder, make_reward_fn
+
+encoder = ContestantObsEncoder()
+for tr in iter_bot_transitions(
+    bots=("baseline_master", "baseline_master", "baseline_expert", "baseline_novice"),
+    mode_id="free_for_all",
+    episodes=20,
+    obs_encoder=encoder,
+    reward_fn=make_reward_fn("free_for_all"),
+    action_adapter=ACTION_ADAPTER,
+    frame_skip=FRAME_SKIP,
+    record_agents=("p0", "p1"),  # 可只采集高位基线席位
+    seed=42,
+):
+    # tr.obs: 编码后的观测 | tr.action: 与 RL 动作空间对齐的专家标签 | tr.raw_action: 原生 Action
+    # tr.reward / tr.next_obs / tr.terminated / tr.truncated / tr.info
+    ...
+```
+
+### 3.2 在线 DAgger（学生采样 + 专家实时纠偏）
+- 在 `TankArenaGymEnv(..., include_raw_obs_in_info=True)` 中运行当前学生策略；
+- 每步通过 `teacher = resolve_opponent("baseline_master", mode_id=...)`（并在每次 `reset()` 后调用 `teacher.on_round_start(env.engine.get_map_info(), env.engine.config.model_dump())`）对 `info["raw_obs"]` 标注专家动作：`label = action_adapter.encode(teacher.act(info["raw_obs"]))`。
+
+> **关键对齐建议**：若后续 RL 微调采用 `frame_skip = k`，建议在采集 BC 示范时使用相同的 `frame_skip = k`，保证模仿学习与强化学习阶段的转移步长一致。
+
+---
+
+## 四、15ms 实战超时与硬件加速实践建议
+
+1. **训练 vs 实战隔离**：`TankArenaGymEnv` / `TankArenaParallelEnv` 直接驱动 `SimulationEngine`，**不经过 `BotGuard`，训练阶段无 15ms 限制**；正式比赛与 `test_local.py` 会启用 `15 ms` 单帧熔断。
+2. **在 `__init__()` 完成权重加载与预热**：`load_bot_from_file()` 实例化 Bot 在 `BotGuard` 计时之外执行，务必通过 `RLBotAdapter(..., warmup_obs=...)` 在初始化阶段完成一次前向预热（避免 PyTorch / MPS / ONNX 首帧编译导致第 1 帧超时）。
+3. **推理设备与运行时选择（`batch_size = 1`）**：
+   - **轻量 MLP / GRU**：优先导出为纯 NumPy 权重（`.npz`）或单线程 CPU（`torch.set_num_threads(1)` / ONNX Runtime 单线程），单步通常 `< 0.5 ms` 且无多线程调度抖动；
+   - **较大 CNN / Attention**：可用 GPU（如 Apple Silicon `mps` 或 CUDA）加速，但务必在 `__init__()` 做足预热；
+   - **训练阶段**：可用 CPU 多进程并行采样环境 + GPU（`mps` / `cuda`）进行批量梯度更新。
+4. **特征提取提速**：迷宫墙体与网格邻接表在单局内（`FINAL SHOWDOWN` 前）基本静态，建议在 `encoder.reset(map_info, config)` 中预计算并按 `obs.final_showdown` 刷新，避免每帧纯 Python 重复遍历墙体。
+
+---
+
+## 五、面向正式赛制的设计要点与验证闭环
+
+- **固定赛制与泛化**：正式赛固定大图 `{large_c}×{large_r}`、1 HP、开自伤与道具（大乱斗 `{md.ffa_num_rounds}` 局×`{md.ffa_round_duration_sec:g}s`，个人竞技 `{md.dm_duration_sec:g}s`），但**参战人数在 `2~8` 人间变化且迷宫每局随机生成**。建议观测表征与人数解耦（如自车坐标系 + 局部/拓扑特征 + 定长掩码实体或空间网格），并在训练中覆盖多人数配置。
+- **双模式目标差异**：`free_for_all` 侧重 `2×胜场 + 1×击杀`、生存与缩圈避毒；`deathmatch` 侧重 `净击杀 = 击杀 - 自杀`、无限复活快节奏交战。建议分别为两个模式设计奖励与保存权重（如 `checkpoints/free_for_all_policy.*` 与 `checkpoints/deathmatch_policy.*`）。
+- **本地验证与延迟体检**：
+  ```bash
+  # 1. 对抗平台内置基线，直接检验胜率、死因与 15ms 真实耗时（关注 Bot Runtime Health & Latency）
+  uv run python test_local.py --mode free_for_all --opponents baseline_novice,baseline_expert,baseline_master --rounds 3
+  uv run python test_local.py --mode deathmatch --opponents baseline_novice,baseline_expert,baseline_master --duration 60
+
+  # 2. 复盘最近一场战报与关键帧
+  uv run python review_matches.py --latest
+  uv run python review_matches.py --latest --round 1 --timeline
+  ```
+"""
+
+
+def _rl_shared_py_template(name: str) -> str:
+    return f'''from __future__ import annotations
+
+"""Shared RL components for contestant '{name}'.
+
+Customize freely:
+  1. Replace `ContestantObsEncoder` with your own feature / grid / graph encoder.
+  2. Replace `ffa_reward_fn` / `dm_reward_fn` with your own reward shaping.
+  3. Replace `load_policy` to load your trained weights from `CHECKPOINTS_DIR`.
+"""
+
+from collections.abc import Callable
+import math
+from pathlib import Path
+from typing import Any
+
+from gymnasium import spaces
+import numpy as np
+
+from tank_arena.rl import BaseObservationEncoder, RewardContext, RewardFn
+from tank_arena_sdk import Observation
+
+CHECKPOINTS_DIR = Path(__file__).resolve().parent / "checkpoints"
+
+# Keep these aligned between training (train.py) and live deployment (bot_*.py)
+ACTION_ADAPTER: str = "multi_discrete"  # "multi_discrete" | "discrete" | "raw"
+FRAME_SKIP: int = 1
+
+
+class ContestantObsEncoder(BaseObservationEncoder):
+    """Minimal placeholder observation encoder — replace with your own representation."""
+
+    def __init__(self) -> None:
+        # TODO: Update observation_space to match your custom feature vector / dict / grid
+        self._space = spaces.Box(low=-1e4, high=1e4, shape=(4,), dtype=np.float32)
+
+    @property
+    def observation_space(self) -> spaces.Space[Any]:
+        return self._space
+
+    def reset(self, map_info: dict[str, Any], config: dict[str, Any]) -> None:
+        """Invoked once per round; ideal place to cache static maze adjacency or walls."""
+        pass
+
+    def encode(self, obs: Observation) -> np.ndarray:
+        st = obs.self_tank
+        # TODO: Replace this minimal smoke-test placeholder with your custom features
+        return np.array(
+            [
+                st.x,
+                st.y,
+                math.cos(st.angle),
+                math.sin(st.angle),
+            ],
+            dtype=np.float32,
+        )
+
+
+def ffa_reward_fn(ctx: RewardContext) -> float:
+    """Custom reward function for Free-For-All.
+
+    Inspect `ctx.events` (e.g. 'tank_killed', 'tank_hit', 'powerup_picked',
+    'shield_blocked', 'round_ended'), `ctx.prev_obs`, `ctx.next_obs`,
+    `ctx.round_winner_id`, `ctx.terminated`, `ctx.truncated`.
+    """
+    # TODO: Implement your Free-For-All reward shaping
+    return 0.0
+
+
+def dm_reward_fn(ctx: RewardContext) -> float:
+    """Custom reward function for Deathmatch."""
+    # TODO: Implement your Deathmatch reward shaping
+    return 0.0
+
+
+def make_reward_fn(mode_id: str) -> RewardFn:
+    if mode_id == "deathmatch":
+        return dm_reward_fn
+    return ffa_reward_fn
+
+
+def make_warmup_obs() -> np.ndarray:
+    """Dummy observation passed to RLBotAdapter(warmup_obs=...) inside __init__()."""
+    space = ContestantObsEncoder().observation_space
+    if isinstance(space, spaces.Box):
+        return np.zeros(space.shape, dtype=space.dtype)
+    return space.sample()
+
+
+def checkpoint_path(mode_id: str, suffix: str = ".npz") -> Path:
+    return CHECKPOINTS_DIR / f"{{mode_id}}_policy{{suffix}}"
+
+
+def load_policy(mode_id: str) -> Callable[[Any], Any]:
+    """Load your trained policy for `mode_id` (falls back to idle policy before training)."""
+    ckpt = checkpoint_path(mode_id)
+    if ckpt.is_file():
+        # TODO: Load your trained weights (e.g. np.load(ckpt), torch.load, onnxruntime)
+        # and return a fast single-step inference callable: encoded_obs -> encoded_action
+        pass
+
+    # Safe no-op fallback so the bot loads and passes `test_local.py` prior to training
+    noop_action = (
+        0 if ACTION_ADAPTER == "discrete" else np.array([1, 1, 0, 0], dtype=np.int64)
+    )
+
+    def _fallback_policy(_encoded_obs: Any) -> Any:
+        return noop_action
+
+    return _fallback_policy
+'''
+
+
+def _rl_bot_ffa_py_template(name: str) -> str:
+    cls_prefix = _camel_prefix(name)
+    return f'''from __future__ import annotations
+
+"""Free-For-All (大乱斗) RL bot entrypoint for contestant '{name}'.
+
+Loaded directly by Tank Arena's hot-reloader and guarded by a 15ms per-step timeout.
+All local imports must stay at module top level and the BaseBot/RLBotAdapter subclass
+must be defined directly in this module.
+"""
+
+from shared import (
+    ACTION_ADAPTER,
+    FRAME_SKIP,
+    ContestantObsEncoder,
+    load_policy,
+    make_warmup_obs,
+)
+from tank_arena.rl import RLBotAdapter
+
+
+class {cls_prefix}RLFFABot(RLBotAdapter):
+    name = "{name}"
+
+    def __init__(self) -> None:
+        super().__init__(
+            policy=load_policy("free_for_all"),
+            obs_encoder=ContestantObsEncoder(),
+            action_adapter=ACTION_ADAPTER,
+            frame_skip=FRAME_SKIP,
+            name="{name}",
+            warmup_obs=make_warmup_obs(),
+        )
+'''
+
+
+def _rl_bot_dm_py_template(name: str) -> str:
+    cls_prefix = _camel_prefix(name)
+    return f'''from __future__ import annotations
+
+"""Deathmatch (个人竞技) RL bot entrypoint for contestant '{name}'.
+
+Loaded directly by Tank Arena's hot-reloader and guarded by a 15ms per-step timeout.
+All local imports must stay at module top level and the BaseBot/RLBotAdapter subclass
+must be defined directly in this module.
+"""
+
+from shared import (
+    ACTION_ADAPTER,
+    FRAME_SKIP,
+    ContestantObsEncoder,
+    load_policy,
+    make_warmup_obs,
+)
+from tank_arena.rl import RLBotAdapter
+
+
+class {cls_prefix}RLDMBot(RLBotAdapter):
+    name = "{name}"
+
+    def __init__(self) -> None:
+        super().__init__(
+            policy=load_policy("deathmatch"),
+            obs_encoder=ContestantObsEncoder(),
+            action_adapter=ACTION_ADAPTER,
+            frame_skip=FRAME_SKIP,
+            name="{name}",
+            warmup_obs=make_warmup_obs(),
+        )
+'''
+
+
+def _rl_train_py_template(name: str) -> str:
+    return f'''from __future__ import annotations
+
+"""RL / Imitation Learning training entrypoint starter for contestant '{name}'.
+
+Examples:
+  uv run python train.py --mode free_for_all --env gym --episodes 2 --max-steps 60
+  uv run python train.py --mode free_for_all --env parallel --players 4 --episodes 2 --max-steps 60
+  uv run python train.py --mode free_for_all --collect-bc-episodes 2 --max-steps 60
+"""
+
+import argparse
+
+from shared import (
+    ACTION_ADAPTER,
+    CHECKPOINTS_DIR,
+    FRAME_SKIP,
+    ContestantObsEncoder,
+    make_reward_fn,
+)
+from tank_arena.rl import (
+    TankArenaGymEnv,
+    TankArenaParallelEnv,
+    iter_bot_transitions,
+)
+
+
+def _run_gym_smoke(mode_id: str, episodes: int, max_steps: int | None, seed: int) -> None:
+    env = TankArenaGymEnv(
+        mode_id=mode_id,
+        opponents=("baseline_novice",),
+        obs_encoder=ContestantObsEncoder(),
+        reward_fn=make_reward_fn(mode_id),
+        action_adapter=ACTION_ADAPTER,
+        frame_skip=FRAME_SKIP,
+        max_steps=max_steps,
+    )
+    try:
+        for ep in range(episodes):
+            obs, info = env.reset(seed=seed + ep)
+            total_reward = 0.0
+            steps = 0
+            while True:
+                # TODO: Replace random sampling with your RL policy & training update loop
+                action = env.action_space.sample()
+                obs, reward, terminated, truncated, info = env.step(action)
+                total_reward += reward
+                steps += 1
+                if terminated or truncated:
+                    break
+            print(
+                f"[Gym {{mode_id}}] ep={{ep + 1}}/{{episodes}} steps={{steps}} "
+                f"return={{total_reward:.3f}} winner={{info.get('round_winner_id')}}"
+            )
+    finally:
+        env.close()
+
+
+def _run_parallel_smoke(
+    mode_id: str,
+    players: int,
+    episodes: int,
+    max_steps: int | None,
+    seed: int,
+) -> None:
+    env = TankArenaParallelEnv(
+        mode_id=mode_id,
+        num_agents=players,
+        obs_encoder=ContestantObsEncoder(),
+        reward_fn=make_reward_fn(mode_id),
+        action_adapter=ACTION_ADAPTER,
+        frame_skip=FRAME_SKIP,
+        max_steps=max_steps,
+    )
+    try:
+        for ep in range(episodes):
+            obs_dict, _ = env.reset(seed=seed + ep)
+            steps = 0
+            while env.agents:
+                # TODO: Replace random sampling with your multi-agent / self-play policy
+                actions = {{a: env.action_space(a).sample() for a in env.agents}}
+                obs_dict, rewards, terms, truncs, infos = env.step(actions)
+                steps += 1
+            print(f"[Parallel {{mode_id}}] ep={{ep + 1}}/{{episodes}} players={{players}} steps={{steps}}")
+    finally:
+        env.close()
+
+
+def _run_bc_collection_smoke(
+    mode_id: str,
+    episodes: int,
+    max_steps: int | None,
+    seed: int,
+) -> None:
+    count = 0
+    for tr in iter_bot_transitions(
+        bots=("baseline_master", "baseline_expert"),
+        mode_id=mode_id,
+        episodes=episodes,
+        obs_encoder=ContestantObsEncoder(),
+        reward_fn=make_reward_fn(mode_id),
+        action_adapter=ACTION_ADAPTER,
+        frame_skip=FRAME_SKIP,
+        max_steps=max_steps,
+        record_agents=("p0",),
+        seed=seed,
+    ):
+        # TODO: Store (tr.obs, tr.action, ...) into your BC / Offline RL dataset
+        count += 1
+    print(f"[BC Collect {{mode_id}}] collected {{count}} transitions across {{episodes}} episode(s)")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="RL training starter for contestant '{name}'")
+    parser.add_argument("--mode", choices=["free_for_all", "deathmatch"], default="free_for_all")
+    parser.add_argument("--env", choices=["gym", "parallel"], default="gym")
+    parser.add_argument("--players", type=int, default=4, help="Player count for --env parallel")
+    parser.add_argument("--episodes", type=int, default=1)
+    parser.add_argument("--max-steps", type=int, default=120)
+    parser.add_argument(
+        "--collect-bc-episodes",
+        type=int,
+        default=0,
+        help="Optional: collect baseline demonstration transitions for imitation learning",
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    if args.collect_bc_episodes > 0:
+        _run_bc_collection_smoke(args.mode, args.collect_bc_episodes, args.max_steps, args.seed)
+        return 0
+
+    if args.env == "parallel":
+        _run_parallel_smoke(args.mode, args.players, args.episodes, args.max_steps, args.seed)
+    else:
+        _run_gym_smoke(args.mode, args.episodes, args.max_steps, args.seed)
+
+    # TODO: Export your trained weights to `CHECKPOINTS_DIR / f"{{args.mode}}_policy.npz"` (or .pt/.onnx)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def _is_rl_contestant_dir(target_dir: Path) -> bool:
+    return (target_dir / RL_GUIDE_FILENAME).is_file()
+
+
+def _write_managed_files(
+    target_dir: Path,
+    name: str,
+    cfg: MatchConfig,
+    *,
+    is_rl: bool = False,
+    dry_run: bool = False,
+) -> list[str]:
     rendered: dict[str, str] = {
         "SDK_SPEC.md": _sdk_spec_md(name, cfg),
         "game_params.py": _game_params_py_template(cfg),
@@ -1241,6 +1735,8 @@ def _write_managed_files(target_dir: Path, name: str, cfg: MatchConfig, *, dry_r
         "test_local.py": _test_local_py_template(name, cfg),
         "review_matches.py": _review_matches_py_template(name),
     }
+    if is_rl:
+        rendered[RL_GUIDE_FILENAME] = _rl_guide_md(name, cfg)
     if not dry_run:
         for filename, content in rendered.items():
             (target_dir / filename).write_text(content, encoding="utf-8")
@@ -1252,10 +1748,15 @@ def init_contestant(
     repo_root: Path,
     force: bool = False,
     config_path: Path | str | None = None,
+    contestant_type: ContestantType = "standard",
 ) -> Path:
     if not VALID_NAME_RE.match(name):
         raise ValueError(
             f"Invalid contestant name {name!r}: must match ^[A-Za-z0-9][A-Za-z0-9_-]{{0,47}}$"
+        )
+    if contestant_type not in CONTESTANT_TYPES:
+        raise ValueError(
+            f"Invalid contestant_type {contestant_type!r}: expected one of {CONTESTANT_TYPES}"
         )
     target_dir = repo_root / "contestants" / name
     if target_dir.exists() and not force:
@@ -1264,17 +1765,31 @@ def init_contestant(
     cfg = load_match_config(repo_root=repo_root, config_path=config_path)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Contestant-owned starter strategy files
-    (target_dir / bot_filename_for_mode("free_for_all")).write_text(
-        _bot_ffa_py_template(name), encoding="utf-8"
-    )
-    (target_dir / bot_filename_for_mode("deathmatch")).write_text(
-        _bot_dm_py_template(name), encoding="utf-8"
-    )
-    (target_dir / "shared.py").write_text(_shared_py_template(name), encoding="utf-8")
+    is_rl = contestant_type == "rl"
+    if is_rl:
+        (target_dir / bot_filename_for_mode("free_for_all")).write_text(
+            _rl_bot_ffa_py_template(name), encoding="utf-8"
+        )
+        (target_dir / bot_filename_for_mode("deathmatch")).write_text(
+            _rl_bot_dm_py_template(name), encoding="utf-8"
+        )
+        (target_dir / "shared.py").write_text(_rl_shared_py_template(name), encoding="utf-8")
+        (target_dir / "train.py").write_text(_rl_train_py_template(name), encoding="utf-8")
+        ckpt_dir = target_dir / "checkpoints"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        (ckpt_dir / ".gitkeep").write_text("", encoding="utf-8")
+    else:
+        # Contestant-owned starter strategy files
+        (target_dir / bot_filename_for_mode("free_for_all")).write_text(
+            _bot_ffa_py_template(name), encoding="utf-8"
+        )
+        (target_dir / bot_filename_for_mode("deathmatch")).write_text(
+            _bot_dm_py_template(name), encoding="utf-8"
+        )
+        (target_dir / "shared.py").write_text(_shared_py_template(name), encoding="utf-8")
 
     # Platform-managed synced files
-    _write_managed_files(target_dir, name, cfg, dry_run=False)
+    _write_managed_files(target_dir, name, cfg, is_rl=is_rl, dry_run=False)
     return target_dir
 
 
@@ -1288,7 +1803,8 @@ def sync_contestants(
     """Sync platform-managed files for contestants from latest game_config.toml.
 
     Never modifies contestant-owned strategy files (bot_free_for_all.py,
-    bot_deathmatch.py, shared.py) or self_test_logs/.
+    bot_deathmatch.py, shared.py, train.py, checkpoints/) or self_test_logs/.
+    Automatically syncs RL_GUIDE.md for RL contestants.
     """
     contestants_dir = repo_root / "contestants"
     if not contestants_dir.is_dir():
@@ -1314,7 +1830,14 @@ def sync_contestants(
 
     results: list[dict[str, Any]] = []
     for target_dir in targets:
-        updated = _write_managed_files(target_dir, target_dir.name, cfg, dry_run=dry_run)
+        is_rl = _is_rl_contestant_dir(target_dir)
+        updated = _write_managed_files(
+            target_dir,
+            target_dir.name,
+            cfg,
+            is_rl=is_rl,
+            dry_run=dry_run,
+        )
         missing_modes = [
             bot_filename_for_mode(m)
             for m in CONTESTANT_REQUIRED_MODES
@@ -1324,6 +1847,7 @@ def sync_contestants(
             {
                 "name": target_dir.name,
                 "path": str(target_dir),
+                "contestant_type": "rl" if is_rl else "standard",
                 "updated_files": updated,
                 "missing_mode_files": missing_modes,
                 "dry_run": dry_run,

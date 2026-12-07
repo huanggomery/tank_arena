@@ -7,7 +7,10 @@ import sys
 from typing import Any
 
 from tank_arena.cli.scaffold import (
+    CONTESTANT_TYPES,
     MANAGED_FILES,
+    RL_MANAGED_FILES,
+    RL_USER_STARTER_FILES,
     USER_STARTER_FILES,
     init_contestant,
     sync_contestants,
@@ -21,15 +24,19 @@ PALETTE = ["#dc2626", "#d97706", "#16a34a", "#2563eb", "#9333ea", "#0891b2"]
 
 def _cmd_init_contestant(args: argparse.Namespace) -> int:
     root = find_repo_root(Path(args.repo_root) if args.repo_root else None)
+    contestant_type = args.type
     target = init_contestant(
         args.name,
         repo_root=root,
         force=args.force,
         config_path=args.config,
+        contestant_type=contestant_type,
     )
-    print(f"Initialized contestant workspace: {target}")
-    print(f"Strategy files (yours):   {', '.join(USER_STARTER_FILES)}")
-    print(f"Managed files (synced):   {', '.join(MANAGED_FILES)}")
+    starter_files = RL_USER_STARTER_FILES if contestant_type == "rl" else USER_STARTER_FILES
+    managed_files = RL_MANAGED_FILES if contestant_type == "rl" else MANAGED_FILES
+    print(f"Initialized {contestant_type} contestant workspace: {target}")
+    print(f"Strategy files (yours):   {', '.join(starter_files)}")
+    print(f"Managed files (synced):   {', '.join(managed_files)}")
     return 0
 
 
@@ -137,6 +144,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Create an isolated dual-mode contestant workspace under contestants/<name>",
     )
     p_init.add_argument("name", help="Contestant name (e.g. claude_bot)")
+    p_init.add_argument(
+        "--type",
+        choices=list(CONTESTANT_TYPES),
+        default="standard",
+        help="Contestant template type: standard (default) or rl (reinforcement learning)",
+    )
     p_init.add_argument("--force", action="store_true", help="Overwrite if directory exists")
     p_init.add_argument("--repo-root", default=None, help="Override repository root path")
     p_init.add_argument("--config", default=None, help="Override game_config.toml path")
