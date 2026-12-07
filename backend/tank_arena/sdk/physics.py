@@ -663,7 +663,7 @@ def step_bullet_ccd(
     dt: float,
     targets: Sequence[CircleTarget] = (),
     bullet_radius: float = 4.0,
-    max_substeps: int = 10,
+    max_substeps: int = 8,
     target_filter: Callable[[str, int, float], bool] | None = None,
 ) -> BulletStepResult:
     cx, cy = float(x), float(y)

@@ -559,6 +559,8 @@ from game_params import DEFAULT_PARAMS, GameParams
 | `world_to_cell(x, y, cols, rows, cell_size)` / `cell_center(col, row, cell_size)` | 精确的世界坐标与迷宫格坐标转换 |
 | `closest_point_on_segment` / `segment_intersection` / `segment_circle_intersection` | 底层线段与圆求交几何基元 |
 
+> **注意（Final Showdown 倍率）**：大乱斗进入 `final_showdown` 阶段时，引擎会将新发射子弹的速度乘以 `ffa_final_showdown_bullet_speed_mult`（默认 `{md.ffa_final_showdown_bullet_speed_mult:g}`）。本地调用 `trace_muzzle_spawn` 或预测未发射弹道的 `step_bullet_ccd` 时，需自行传入倍率后的 `bullet_speed` / `(vx, vy)`（场上已存在的子弹可直接读取 `bullet.vx, bullet.vy`）。
+
 ---
 
 ## 四、正式比赛规则与游戏参数
