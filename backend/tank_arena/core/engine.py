@@ -821,7 +821,27 @@ class SimulationEngine:
             state_snapshot=snapshot,
         )
 
-    def get_observation(self, tank_id: str) -> Observation:
+    def get_walls_view(self) -> list[WallView]:
+        return [
+            WallView(
+                x1=w.x1,
+                y1=w.y1,
+                x2=w.x2,
+                y2=w.y2,
+                wall_type=w.wall_type,
+            )
+            for w in self.world.walls
+        ]
+
+    def get_walls_signature(self) -> tuple[int, bool, int, int]:
+        return (
+            self.world.round_index,
+            self.world.walls_dissolved,
+            len(self.world.walls),
+            id(self.world.walls),
+        )
+
+    def get_observation(self, tank_id: str, *, include_walls: bool = True) -> Observation:
         tank = self.world.tanks[tank_id]
         self_weapon = (
             ActiveWeaponView(
@@ -937,16 +957,7 @@ class SimulationEngine:
                 )
                 for p in self.world.powerups
             ],
-            walls=[
-                WallView(
-                    x1=w.x1,
-                    y1=w.y1,
-                    x2=w.x2,
-                    y2=w.y2,
-                    wall_type=w.wall_type,
-                )
-                for w in self.world.walls
-            ],
+            walls=self.get_walls_view() if include_walls else [],
             hazard_cells=list(self.world.hazard_cells),
             warning_cells=list(self.world.warning_cells),
             safe_center=self.world.safe_center,

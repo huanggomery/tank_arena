@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import secrets
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,7 +29,17 @@ def create_app(
 ) -> FastAPI:
     root = find_repo_root(repo_root)
     explicit_config_path = Path(config_path) if config_path is not None else None
-    app = FastAPI(title="Tank Arena API", version="0.1.0")
+    sessions: dict[str, MatchSession] = {}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            for sess in list(sessions.values()):
+                sess.close_bots()
+
+    app = FastAPI(title="Tank Arena API", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -37,7 +48,6 @@ def create_app(
         allow_headers=["*"],
     )
 
-    sessions: dict[str, MatchSession] = {}
     app.state.sessions = sessions
     app.state.repo_root = root
     app.state.config_path = explicit_config_path
@@ -255,6 +265,8 @@ def create_app(
             pass
         finally:
             session.clients.discard(websocket)
+            if not session.clients:
+                session.schedule_idle_cleanup(delay_sec=30.0)
 
     return app
 
