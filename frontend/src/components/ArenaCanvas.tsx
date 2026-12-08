@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   GameModeId,
   KillFeedEntry,
@@ -142,11 +142,56 @@ export function ArenaCanvas({
 }: ArenaCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const canvasStyleSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const rafIdRef = useRef<number>(0);
+  const drawFnRef = useRef<(() => void) | null>(null);
   const hitFxRef = useRef<Map<string, ActiveHitFx>>(new Map());
   const prevTankStateRef = useRef<Map<string, { hp: number; flashing: boolean }>>(new Map());
   const lastFrameMetaRef = useRef<{ round: number; tick: number }>({ round: -1, tick: -1 });
   const explosionGeomCacheRef = useRef<Map<string, ExplosionGeom>>(new Map());
   const [roundProgress, setRoundProgress] = useState(100);
+
+  const partitionedWalls = useMemo(() => {
+    if (!mapInfo) {
+      return { outerWalls: [] as MapInfo['walls'], innerWalls: [] as MapInfo['walls'] };
+    }
+    const outerWalls: MapInfo['walls'] = [];
+    const innerWalls: MapInfo['walls'] = [];
+    for (const w of mapInfo.walls) {
+      if (isOuterBoundaryWall(w, mapInfo.cols, mapInfo.rows, mapInfo.cell_size)) {
+        outerWalls.push(w);
+      } else {
+        innerWalls.push(w);
+      }
+    }
+    return { outerWalls, innerWalls };
+  }, [mapInfo]);
+
+  const renderDataRef = useRef({
+    mapInfo,
+    stateData,
+    eventLasers,
+    explosions,
+    outerWalls: partitionedWalls.outerWalls,
+    innerWalls: partitionedWalls.innerWalls,
+  });
+  renderDataRef.current = {
+    mapInfo,
+    stateData,
+    eventLasers,
+    explosions,
+    outerWalls: partitionedWalls.outerWalls,
+    innerWalls: partitionedWalls.innerWalls,
+  };
+
+  const scheduleDraw = useCallback(() => {
+    if (rafIdRef.current !== 0) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = 0;
+      drawFnRef.current?.();
+    });
+  }, []);
 
   // Track newly damaged tanks (works seamlessly in both live matches and replay playback)
   useEffect(() => {
@@ -211,18 +256,35 @@ export function ArenaCanvas({
     return () => window.cancelAnimationFrame(raf);
   }, [showRoundWinner, roundKey]);
 
+  // Stable draw routine reading latest props from renderDataRef (never recreates ResizeObserver or leaks RAF)
   useEffect(() => {
-    const stage = stageRef.current;
-    const canvas = canvasRef.current;
-    if (!stage || !canvas || !mapInfo) return;
+    drawFnRef.current = () => {
+      const stage = stageRef.current;
+      const canvas = canvasRef.current;
+      const {
+        mapInfo: curMap,
+        stateData: curState,
+        eventLasers: curLasers,
+        explosions: curExplosions,
+        outerWalls,
+        innerWalls,
+      } = renderDataRef.current;
+      if (!stage || !canvas || !curMap) return;
 
-    const draw = () => {
+      let stageW = stageSizeRef.current.width;
+      let stageH = stageSizeRef.current.height;
+      if (stageW <= 0 || stageH <= 0) {
+        stageW = stage.clientWidth;
+        stageH = stage.clientHeight;
+        stageSizeRef.current = { width: stageW, height: stageH };
+      }
+
       const layout = computeBoardLayout(
-        stage.clientWidth,
-        stage.clientHeight,
-        mapInfo.cols,
-        mapInfo.rows,
-        mapInfo.cell_size,
+        stageW,
+        stageH,
+        curMap.cols,
+        curMap.rows,
+        curMap.cell_size,
         8,
       );
       if (layout.cellPx <= 0) return;
@@ -232,8 +294,17 @@ export function ArenaCanvas({
         layout.canvasHeight,
         window.devicePixelRatio || 1,
       );
-      canvas.style.width = `${layout.canvasWidth}px`;
-      canvas.style.height = `${layout.canvasHeight}px`;
+      if (
+        canvasStyleSizeRef.current.width !== layout.canvasWidth ||
+        canvasStyleSizeRef.current.height !== layout.canvasHeight
+      ) {
+        canvas.style.width = `${layout.canvasWidth}px`;
+        canvas.style.height = `${layout.canvasHeight}px`;
+        canvasStyleSizeRef.current = {
+          width: layout.canvasWidth,
+          height: layout.canvasHeight,
+        };
+      }
       if (canvas.width !== dprSize.pixelWidth || canvas.height !== dprSize.pixelHeight) {
         canvas.width = dprSize.pixelWidth;
         canvas.height = dprSize.pixelHeight;
@@ -248,12 +319,12 @@ export function ArenaCanvas({
       ctx.fillRect(0, 0, layout.canvasWidth, layout.canvasHeight);
 
       const cell = layout.cellPx;
-      const elapsed = stateData?.elapsed ?? 0;
+      const elapsed = curState?.elapsed ?? 0;
 
       // 2. BFS Hazard & Warning cells
-      if (stateData) {
+      if (curState) {
         const pulse = 0.14 + 0.06 * Math.sin(elapsed * 5);
-        for (const [c, r] of stateData.hazard_cells) {
+        for (const [c, r] of curState.hazard_cells) {
           const rect = cellToCanvasRect(c, r, layout);
           ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
           ctx.fillRect(rect.x, rect.y, rect.size, rect.size);
@@ -264,7 +335,7 @@ export function ArenaCanvas({
           ctx.lineTo(rect.x + rect.size - 4, rect.y + 4);
           ctx.stroke();
         }
-        for (const [c, r] of stateData.warning_cells) {
+        for (const [c, r] of curState.warning_cells) {
           const rect = cellToCanvasRect(c, r, layout);
           ctx.fillStyle = `rgba(245, 158, 11, ${pulse.toFixed(2)})`;
           ctx.fillRect(rect.x + 2, rect.y + 2, rect.size - 4, rect.size - 4);
@@ -276,39 +347,57 @@ export function ArenaCanvas({
         }
       }
 
-      // 3. Maze walls (handle FINAL SHOWDOWN wall_blink & walls_dissolved)
-      const wallsDissolved = stateData?.walls_dissolved ?? false;
-      const wallBlink = stateData?.wall_blink ?? false;
+      // 3. Maze walls (batched path strokes; handle FINAL SHOWDOWN wall_blink & walls_dissolved)
+      const wallsDissolved = curState?.walls_dissolved ?? false;
+      const wallBlink = curState?.wall_blink ?? false;
       const blinkHideInner = wallBlink && Math.floor(elapsed * 8) % 2 === 0;
 
       ctx.save();
       ctx.lineWidth = Math.max(3, cell * 0.055);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      for (const w of mapInfo.walls) {
-        const isOuter = isOuterBoundaryWall(w, mapInfo.cols, mapInfo.rows, mapInfo.cell_size);
-        if (!isOuter && wallsDissolved) continue;
+      ctx.strokeStyle = '#2b303a';
+      ctx.beginPath();
+      for (const w of outerWalls) {
         const [x1, y1] = worldToCanvas(w.x1, w.y1, layout);
         const [x2, y2] = worldToCanvas(w.x2, w.y2, layout);
-
-        ctx.strokeStyle = !isOuter && wallBlink ? (blinkHideInner ? '#fca5a5' : '#dc2626') : '#2b303a';
-        ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
-        ctx.stroke();
       }
-      if (wallsDissolved && stateData?.showdown_walls && stateData.showdown_walls.length > 0) {
-        ctx.strokeStyle = '#2b303a';
-        for (const w of stateData.showdown_walls) {
+      if (!wallsDissolved && !wallBlink) {
+        for (const w of innerWalls) {
           const [x1, y1] = worldToCanvas(w.x1, w.y1, layout);
           const [x2, y2] = worldToCanvas(w.x2, w.y2, layout);
-          ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
-          ctx.stroke();
         }
       }
+      if (wallsDissolved && curState?.showdown_walls && curState.showdown_walls.length > 0) {
+        for (const w of curState.showdown_walls) {
+          const [x1, y1] = worldToCanvas(w.x1, w.y1, layout);
+          const [x2, y2] = worldToCanvas(w.x2, w.y2, layout);
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+        }
+      }
+      ctx.stroke();
+
+      if (!wallsDissolved && wallBlink && innerWalls.length > 0) {
+        ctx.strokeStyle = blinkHideInner ? '#fca5a5' : '#dc2626';
+        ctx.beginPath();
+        for (const w of innerWalls) {
+          const [x1, y1] = worldToCanvas(w.x1, w.y1, layout);
+          const [x2, y2] = worldToCanvas(w.x2, w.y2, layout);
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
+
+      const stateData = curState;
+      const eventLasers = curLasers;
+      const explosions = curExplosions;
 
       // 3.5 Subtle death markers on battlefield while tank is dead (FFA & DM respawn window)
       if (stateData) {
@@ -1103,19 +1192,43 @@ export function ArenaCanvas({
       }
 
       if (hasActiveAnim) {
-        rafId = window.requestAnimationFrame(draw);
+        scheduleDraw();
       }
     };
+  }, [scheduleDraw]);
 
-    let rafId = 0;
-    draw();
-    const ro = new ResizeObserver(() => draw());
+  // Single persistent ResizeObserver for the lifetime of the canvas container
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const handleResize = () => {
+      const w = stage.clientWidth;
+      const h = stage.clientHeight;
+      if (w !== stageSizeRef.current.width || h !== stageSizeRef.current.height) {
+        stageSizeRef.current = { width: w, height: h };
+        scheduleDraw();
+      }
+    };
+    handleResize();
+    const ro = new ResizeObserver(handleResize);
     ro.observe(stage);
     return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      if (rafIdRef.current !== 0) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = 0;
+      }
     };
-  }, [mapInfo, stateData, eventLasers, explosions, modeId]);
+  }, [scheduleDraw]);
+
+  // Reset cached canvas style dimensions whenever canvas unmounts/remounts with a new map
+  useEffect(() => {
+    if (!mapInfo) {
+      canvasStyleSizeRef.current = { width: 0, height: 0 };
+      return;
+    }
+    scheduleDraw();
+  }, [mapInfo, stateData, eventLasers, explosions, modeId, scheduleDraw]);
 
   return (
     <div

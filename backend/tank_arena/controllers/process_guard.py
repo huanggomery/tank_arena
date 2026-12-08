@@ -136,6 +136,8 @@ class ProcessBotGuard:
         self._in_flight_round: int = 1
         self._consecutive_timeouts: int = 0
         self._needs_reinit: bool = False
+        self._respawn_state: str = "idle"  # "idle" | "spawning" | "init_round"
+        self._respawn_started_at: float = 0.0
         self._last_round_args: tuple[dict[str, Any], dict[str, Any], int] | None = None
         self._last_walls: list[WallView] | None = None
 
@@ -230,6 +232,8 @@ class ProcessBotGuard:
         self._proc = None
         self._in_flight_seq = None
         self._consecutive_timeouts = 0
+        self._respawn_state = "idle"
+        self._respawn_started_at = 0.0
 
         if conn is not None:
             try:
@@ -258,6 +262,7 @@ class ProcessBotGuard:
                 self.send_round_start(map_info, config, round_index=round_index, walls=self._last_walls)
                 self.collect_round_start(timeout_sec=max(self.timeout_sec * 4.0, 0.2), round_index=round_index)
             self._needs_reinit = False
+            self._respawn_state = "idle"
             return True
         except Exception as exc:
             self.error_count += 1
@@ -268,6 +273,125 @@ class ProcessBotGuard:
                 round_index=self._in_flight_round,
             )
             return False
+
+    def _poll_nonblocking_respawn(self, *, tick: int, round_index: int) -> bool:
+        """Advance worker respawn without blocking the simulation loop.
+
+        Returns True once the fresh worker is ready and initialized for the current round.
+        """
+        now = time.perf_counter()
+
+        if self._respawn_state == "idle":
+            try:
+                self.spawn_async()
+                self._respawn_state = "spawning"
+                self._respawn_started_at = now
+            except Exception as exc:
+                self.error_count += 1
+                self._record_error(
+                    "exception",
+                    f"worker respawn spawn failed: {type(exc).__name__}: {exc}",
+                    tick=tick,
+                    round_index=round_index,
+                )
+                self._terminate_process()
+            return False
+
+        if self._respawn_state == "spawning":
+            if self._conn is None or not self.is_alive:
+                self._terminate_process()
+                return False
+            try:
+                if not self._conn.poll(0.0):
+                    if now - self._respawn_started_at > 5.0:
+                        self.timeout_count += 1
+                        self._record_error(
+                            "timeout",
+                            "worker respawn timed out waiting for ready",
+                            tick=tick,
+                            round_index=round_index,
+                        )
+                        self._terminate_process()
+                    return False
+                msg = self._conn.recv()
+            except (EOFError, OSError) as exc:
+                self.error_count += 1
+                self._record_error(
+                    "exception",
+                    f"worker crashed during respawn startup: {exc}",
+                    tick=tick,
+                    round_index=round_index,
+                )
+                self._terminate_process()
+                return False
+
+            if isinstance(msg, tuple) and msg and msg[0] == "ready":
+                if self._last_round_args is not None:
+                    map_info, config, saved_round = self._last_round_args
+                    try:
+                        self._conn.send(("init_round", map_info, config, self._last_walls))
+                        self._respawn_state = "init_round"
+                        self._respawn_started_at = now
+                    except (EOFError, OSError) as exc:
+                        self.error_count += 1
+                        self._record_error(
+                            "exception",
+                            f"worker respawn init_round send failed: {exc}",
+                            tick=tick,
+                            round_index=saved_round,
+                        )
+                        self._terminate_process()
+                        return False
+                else:
+                    self._respawn_state = "idle"
+                    self._needs_reinit = False
+                    return True
+            else:
+                detail = msg[2] if isinstance(msg, tuple) and len(msg) >= 3 else repr(msg)
+                self.error_count += 1
+                self._record_error(
+                    "exception",
+                    f"worker respawn startup error: {detail}",
+                    tick=tick,
+                    round_index=round_index,
+                )
+                self._terminate_process()
+                return False
+
+        if self._respawn_state == "init_round":
+            if self._conn is None or not self.is_alive:
+                self._terminate_process()
+                return False
+            saved_round = self._last_round_args[2] if self._last_round_args is not None else round_index
+            try:
+                if not self._conn.poll(0.0):
+                    if now - self._respawn_started_at > max(self.timeout_sec * 4.0, 0.5):
+                        self.timeout_count += 1
+                        self._record_error(
+                            "timeout",
+                            "worker respawn on_round_start timed out",
+                            tick=tick,
+                            round_index=saved_round,
+                        )
+                        self._terminate_process()
+                    return False
+                msg = self._conn.recv()
+                self.handle_round_reply(msg, round_index=saved_round)
+                self._respawn_state = "idle"
+                self._needs_reinit = False
+                return True
+            except (EOFError, OSError) as exc:
+                self.error_count += 1
+                self._record_error(
+                    "exception",
+                    f"worker crashed during respawn on_round_start: {exc}",
+                    tick=tick,
+                    round_index=saved_round,
+                )
+                self._terminate_process()
+                return False
+
+        return False
 
     def _drain_stale_replies(self) -> None:
         """Non-blockingly drain any late replies from timed-out ticks."""
@@ -298,7 +422,12 @@ class ProcessBotGuard:
         self._last_round_args = (map_info, config, round_index)
         if walls is not None:
             self._last_walls = walls
-        if not self.is_alive or self._conn is None or self._in_flight_seq is not None:
+        if (
+            self._respawn_state != "idle"
+            or not self.is_alive
+            or self._conn is None
+            or self._in_flight_seq is not None
+        ):
             self._terminate_process()
             try:
                 self.start(timeout_sec=5.0)
@@ -311,6 +440,7 @@ class ProcessBotGuard:
                     round_index=round_index,
                 )
                 return False
+            self._needs_reinit = False
         self._drain_stale_replies()
         try:
             assert self._conn is not None
@@ -388,6 +518,7 @@ class ProcessBotGuard:
         obs: Observation,
         *,
         walls_update: list[WallView] | None = None,
+        nonblocking_respawn: bool = False,
     ) -> bool:
         """Send an act request to the worker. Returns False if circuit-broken for this tick."""
         tick = obs.match.tick
@@ -395,9 +526,13 @@ class ProcessBotGuard:
         if walls_update is not None:
             self._last_walls = walls_update
 
-        if self._needs_reinit or not self.is_alive or self._conn is None:
-            if not self._respawn():
-                return False
+        if self._needs_reinit or self._respawn_state != "idle" or not self.is_alive or self._conn is None:
+            if nonblocking_respawn:
+                if not self._poll_nonblocking_respawn(tick=tick, round_index=round_index):
+                    return False
+            else:
+                if not self._respawn():
+                    return False
 
         self._drain_stale_replies()
 
@@ -628,16 +763,24 @@ class BotProcessCoordinator:
         pending: dict[Connection, tuple[str, ProcessBotGuard]] = {}
         max_timeout = 0.015
 
-        t0 = time.perf_counter()
         for tid, obs in obs_by_tank.items():
             guard = self.guards.get(tid)
             if guard is None:
                 continue
             max_timeout = max(max_timeout, guard.timeout_sec)
-            if guard.send_act(obs, walls_update=walls_update) and guard.conn is not None:
+            if (
+                guard.send_act(
+                    obs,
+                    walls_update=walls_update,
+                    nonblocking_respawn=True,
+                )
+                and guard.conn is not None
+            ):
                 pending[guard.conn] = (tid, guard)
 
-        deadline = t0 + max_timeout
+        # Start the shared wait deadline AFTER all requests have been dispatched
+        # so send/GC/spawn overhead never expires the deadline before polling replies.
+        deadline = time.perf_counter() + max_timeout
         while pending:
             remaining = deadline - time.perf_counter()
             if remaining <= 0.0:
@@ -645,6 +788,19 @@ class BotProcessCoordinator:
             ready_conns = mp_wait(list(pending.keys()), timeout=remaining)
             if not ready_conns:
                 break
+            for conn in ready_conns:
+                entry = pending.get(conn)
+                if entry is None:
+                    continue
+                tid, guard = entry
+                done, action = guard.consume_ready_reply()
+                if done:
+                    actions[tid] = action
+                    pending.pop(conn, None)
+
+        # Final non-blocking drain so replies already sitting in pipes are not falsely timed out
+        if pending:
+            ready_conns = mp_wait(list(pending.keys()), timeout=0.0)
             for conn in ready_conns:
                 entry = pending.get(conn)
                 if entry is None:

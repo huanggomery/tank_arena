@@ -398,6 +398,15 @@ def test_process_bot_timeout_kill_recovery_and_exception_isolation() -> None:
         assert acts2["fast"] == Action(move=1, fire=True)
         assert guards["hang"].timeout_count >= 2
         assert not guards["hang"].is_alive  # Hard-killed after consecutive timeouts
+
+        # Tick 3..6: non-blocking respawn must NOT stall the tick or cause fast bot to time out
+        for _ in range(4):
+            ts = time.perf_counter()
+            acts_next = coord.collect_actions(obs_map)
+            tick_ms = (time.perf_counter() - ts) * 1000.0
+            assert tick_ms < 120.0, f"Respawn stalled collect_actions for {tick_ms:.1f}ms"
+            assert acts_next["fast"] == Action(move=1, fire=True)
+            assert guards["fast"].timeout_count == 0
     finally:
         coord.close_all()
         assert all(not g.is_alive for g in guards.values())

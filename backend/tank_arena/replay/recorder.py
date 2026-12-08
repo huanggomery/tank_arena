@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 import uuid
+import zlib
 
 from tank_arena.core.config import MatchConfig
 from tank_arena.core.types import StepResult
@@ -42,9 +43,10 @@ class ReplayRecorder:
         self.config = config
         self.seed = seed
         self.rounds: list[dict[str, Any]] = []
-        self._frame_rounds: list[dict[str, Any]] = []
+        self._frame_rounds_gz: list[bytes] = []
         self._cur_round: dict[str, Any] | None = None
-        self._cur_frame_round: dict[str, Any] | None = None
+        self._cur_frame_round_meta: dict[str, Any] | None = None
+        self._cur_frame_round_frames: list[str] = []
         self._participant_order: list[str] = [p.id for p in config.participants]
         self._participant_idx: dict[str, int] = {
             p.id: i for i, p in enumerate(config.participants)
@@ -79,13 +81,11 @@ class ReplayRecorder:
             "events": [],
             "deaths": [],
         }
-        self._cur_frame_round = {
+        self._cur_frame_round_meta = {
             "round": round_index,
             "map": map_info,
-            "winner_id": None,
-            "duration_sec": 0.0,
-            "frames": [],
         }
+        self._cur_frame_round_frames = []
         self._prev_powerups_key = ""
         self._prev_hazards_key = ""
         self._prev_warnings_key = ""
@@ -235,8 +235,14 @@ class ReplayRecorder:
         snap = step.state_snapshot
         elapsed = step.elapsed
 
-        if self._cur_frame_round is not None:
-            self._cur_frame_round["frames"].append(self._encode_full_frame(step))
+        if self._cur_frame_round_meta is not None:
+            self._cur_frame_round_frames.append(
+                json.dumps(
+                    self._encode_full_frame(step),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
 
         # Maintain rolling 2.0s pre-death ring buffer sampled every 0.25s
         if elapsed - self._last_pre_death_time >= self.config.pre_death_keyframe_interval - 1e-6:
@@ -309,15 +315,35 @@ class ReplayRecorder:
             self._cur_round["walls_dissolved"] = step.walls_dissolved
             self.rounds.append(self._cur_round)
             self._cur_round = None
-            if self._cur_frame_round is not None:
-                self._cur_frame_round["winner_id"] = step.round_winner_id
-                self._cur_frame_round["duration_sec"] = round(elapsed, 3)
-                self._frame_rounds.append(self._cur_frame_round)
-                self._cur_frame_round = None
+            if self._cur_frame_round_meta is not None:
+                round_header = json.dumps(
+                    {
+                        "round": self._cur_frame_round_meta["round"],
+                        "map": self._cur_frame_round_meta["map"],
+                        "winner_id": step.round_winner_id,
+                        "duration_sec": round(elapsed, 3),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                round_json = (
+                    f'{round_header[:-1]},"frames":[{",".join(self._cur_frame_round_frames)}]}}'
+                )
+                self._frame_rounds_gz.append(
+                    zlib.compress(round_json.encode("utf-8"), level=3)
+                )
+                self._cur_frame_round_meta = None
+                self._cur_frame_round_frames = []
             self.final_standings = step.standings
 
     def set_bot_stats(self, bot_stats: dict[str, dict[str, Any]]) -> None:
         self.bot_errors = bot_stats
+
+    def clear_frames(self) -> None:
+        """Release buffered full-frame bytes after saving to disk."""
+        self._frame_rounds_gz.clear()
+        self._cur_frame_round_meta = None
+        self._cur_frame_round_frames = []
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -330,10 +356,10 @@ class ReplayRecorder:
             "rounds": self.rounds,
             "bot_errors": self.bot_errors,
             "final_standings": self.final_standings,
-            "has_frames": len(self._frame_rounds) > 0,
+            "has_frames": len(self._frame_rounds_gz) > 0,
         }
 
-    def to_frames_dict(self) -> dict[str, Any]:
+    def _frames_envelope_meta(self) -> dict[str, Any]:
         return {
             "version": 2,
             "match_id": self.match_id,
@@ -345,16 +371,33 @@ class ReplayRecorder:
             "inventory_ttl": self.config.powerups.inventory_ttl,
             "participants": [p.model_dump() for p in self.config.participants],
             "final_standings": self.final_standings,
-            "rounds": self._frame_rounds,
         }
+
+    def to_frames_dict(self) -> dict[str, Any]:
+        payload = self._frames_envelope_meta()
+        payload["rounds"] = [
+            json.loads(zlib.decompress(chunk).decode("utf-8"))
+            for chunk in self._frame_rounds_gz
+        ]
+        return payload
 
     def save(self, replays_dir: Path) -> Path:
         replays_dir.mkdir(parents=True, exist_ok=True)
         out_path = replays_dir / f"{self.match_id}.replay.json"
         out_path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-        if self._frame_rounds:
+        if self._frame_rounds_gz:
             frames_path = replays_dir / f"{self.match_id}.frames.json.gz"
-            raw = json.dumps(self.to_frames_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            with gzip.open(frames_path, "wb", compresslevel=6) as f:
-                f.write(raw)
+            header = json.dumps(
+                self._frames_envelope_meta(),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            prefix = f'{header[:-1]},"rounds":['.encode("utf-8")
+            with gzip.open(frames_path, "wb", compresslevel=3) as f:
+                f.write(prefix)
+                for idx, chunk in enumerate(self._frame_rounds_gz):
+                    if idx > 0:
+                        f.write(b",")
+                    f.write(zlib.decompress(chunk))
+                f.write(b"]}")
         return out_path

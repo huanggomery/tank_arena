@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 import secrets
 import time
-from typing import Any
+from typing import Any, Callable
 import uuid
 
 from tank_arena.controllers import (
@@ -32,6 +32,7 @@ class MatchSession:
         save_replay: bool = True,
         fixed_seed: bool = False,
         use_process_bots: bool = True,
+        on_idle_cleanup: Callable[[str], None] | None = None,
     ) -> None:
         self.repo_root = find_repo_root(repo_root)
         self.match_id = match_id or f"live_{uuid.uuid4().hex[:8]}"
@@ -39,8 +40,10 @@ class MatchSession:
         self._fixed_seed = fixed_seed
         self.save_replay = save_replay
         self.use_process_bots = use_process_bots
+        self._on_idle_cleanup = on_idle_cleanup
         self.engine = SimulationEngine(config, seed=seed)
         self.recorder = ReplayRecorder(self.engine.config, seed=seed, match_id=self.match_id)
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self.paused: bool = False
         self.speed: int = 1
         self.has_human: bool = any(
@@ -52,6 +55,7 @@ class MatchSession:
         self._bots_closed: bool = False
         self._last_walls_sig: tuple[int, bool, int, int] | None = None
         self.clients: set[Any] = set()
+        self.ever_connected: bool = False
         self._task: asyncio.Task[None] | None = None
         self._idle_cleanup_task: asyncio.Task[None] | None = None
         self._clock_reset_requested: bool = False
@@ -109,7 +113,8 @@ class MatchSession:
     def _begin_current_round(self) -> None:
         map_info = self.engine.get_map_info()
         cfg_dict = self.engine.config.model_dump()
-        self.recorder.begin_round(self.engine.world.round_index, map_info)
+        if self.save_replay:
+            self.recorder.begin_round(self.engine.world.round_index, map_info)
         self._init_bots_for_current_round(map_info, cfg_dict)
         standings = self.engine.mode.compute_standings(self.engine.world, self.engine.config)
         self._last_snapshot = self.engine.build_state_snapshot(
@@ -248,7 +253,8 @@ class MatchSession:
 
         actions = self._collect_actions()
         res = self.engine.step(actions)
-        self.recorder.record_step(res)
+        if self.save_replay:
+            self.recorder.record_step(res)
         if res.match_over:
             self._save_replay_once()
 
@@ -264,8 +270,25 @@ class MatchSession:
             bot_stats = self.bot_coordinator.stats_dict_all()
         else:
             bot_stats = {tid: g.stats_dict() for tid, g in self.guards.items()}
-        self.recorder.set_bot_stats(bot_stats)
-        self.recorder.save(self.repo_root / "replays")
+        recorder = self.recorder
+        recorder.set_bot_stats(bot_stats)
+        replays_dir = self.repo_root / "replays"
+
+        def _save_and_release() -> None:
+            try:
+                recorder.save(replays_dir)
+            finally:
+                recorder.clear_frames()
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _save_and_release()
+            return
+
+        task = loop.create_task(asyncio.to_thread(_save_and_release))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def broadcast(self, frame: dict[str, Any]) -> None:
         dead: list[Any] = []
@@ -288,6 +311,8 @@ class MatchSession:
             return
         if self.engine.world.match_over or delay_sec <= 0.0:
             self.close_bots()
+            if self._on_idle_cleanup is not None:
+                self._on_idle_cleanup(self.match_id)
             return
 
         async def _cleanup() -> None:
@@ -295,6 +320,8 @@ class MatchSession:
                 await asyncio.sleep(delay_sec)
                 if not self.clients:
                     self.close_bots()
+                    if self._on_idle_cleanup is not None:
+                        self._on_idle_cleanup(self.match_id)
             except asyncio.CancelledError:
                 pass
 
@@ -355,6 +382,8 @@ class MatchSession:
                 steps_run = 0
                 last_state: dict[str, Any] | None = None
                 merged_events: list[dict[str, Any]] = []
+                step_loop_start = time.perf_counter()
+                step_budget_sec = 0.025
 
                 while accumulator >= dt and steps_run < max_steps:
                     state_frame, r_init = self.step_once()
@@ -369,6 +398,8 @@ class MatchSession:
                     last_state = state_frame
                     if self.engine.world.match_over:
                         accumulator = 0.0
+                        break
+                    if (time.perf_counter() - step_loop_start) >= step_budget_sec:
                         break
 
                 max_backlog = dt * max_steps

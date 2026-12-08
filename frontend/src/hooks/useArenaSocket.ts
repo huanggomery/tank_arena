@@ -69,6 +69,88 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
     }
 
     let disposed = false;
+    let flushRafId = 0;
+    let pendingState: WsStateFrame | null = null;
+    let pendingKills: KillFeedEntry[] = [];
+    let pendingLasers: ActiveLaserFlash[] = [];
+    let pendingExplosions: ActiveExplosion[] = [];
+    let hasPendingEventSweep = false;
+
+    const cancelPendingFlush = () => {
+      if (flushRafId !== 0) {
+        window.cancelAnimationFrame(flushRafId);
+        flushRafId = 0;
+      }
+      pendingState = null;
+      pendingKills = [];
+      pendingLasers = [];
+      pendingExplosions = [];
+      hasPendingEventSweep = false;
+    };
+
+    const flushFrame = () => {
+      flushRafId = 0;
+      if (disposed) return;
+
+      const nextState = pendingState;
+      const nextKills = pendingKills;
+      const nextLasers = pendingLasers;
+      const nextExplosions = pendingExplosions;
+      const sweepEvents = hasPendingEventSweep;
+
+      pendingState = null;
+      pendingKills = [];
+      pendingLasers = [];
+      pendingExplosions = [];
+      hasPendingEventSweep = false;
+
+      if (nextState) {
+        setStateData(nextState);
+      }
+
+      const now = performance.now();
+      if (nextKills.length > 0) {
+        setKillFeed((prev) => {
+          const alivePrev = prev.filter((item) => now - item.createdAt < KILL_FEED_TTL_MS);
+          return [...nextKills.reverse(), ...alivePrev].slice(0, KILL_FEED_MAX_ITEMS);
+        });
+      } else if (sweepEvents) {
+        setKillFeed((prev) => {
+          const filtered = prev.filter((item) => now - item.createdAt < KILL_FEED_TTL_MS);
+          return filtered.length === prev.length ? prev : filtered;
+        });
+      }
+
+      if (nextLasers.length > 0) {
+        setEventLasers((prev) => [
+          ...prev.filter((l) => l.expiresAt > now),
+          ...nextLasers,
+        ]);
+      } else if (sweepEvents) {
+        setEventLasers((prev) => {
+          const filtered = prev.filter((l) => l.expiresAt > now);
+          return filtered.length === prev.length ? prev : filtered;
+        });
+      }
+
+      if (nextExplosions.length > 0) {
+        setExplosions((prev) => [
+          ...prev.filter((ex) => now - ex.startedAt < ex.durationMs),
+          ...nextExplosions,
+        ]);
+      } else if (sweepEvents) {
+        setExplosions((prev) => {
+          const filtered = prev.filter((ex) => now - ex.startedAt < ex.durationMs);
+          return filtered.length === prev.length ? prev : filtered;
+        });
+      }
+    };
+
+    const scheduleFlush = () => {
+      if (flushRafId !== 0) return;
+      flushRafId = window.requestAnimationFrame(flushFrame);
+    };
+
     setStatus('connecting');
     setErrorMessage(null);
     setKillFeed([]);
@@ -98,6 +180,7 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
       if (!frame) return;
 
       if (frame.type === 'init') {
+        cancelPendingFlush();
         initRef.current = frame;
         setInitData(frame);
         setStateData(null);
@@ -108,6 +191,7 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
       }
 
       if (frame.type === 'round_init') {
+        cancelPendingFlush();
         setInitData((prev) => {
           if (!prev) return prev;
           const updated: WsInitFrame = { ...prev, map: frame.map };
@@ -120,33 +204,22 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
       }
 
       if (frame.type === 'state') {
-        setStateData(frame);
+        pendingState = frame;
         const now = performance.now();
 
         if (Array.isArray(frame.events) && frame.events.length > 0) {
+          hasPendingEventSweep = true;
           const newKills = extractKillFeedEntries(frame.events, frame.tanks, now);
           if (newKills.length > 0) {
-            setKillFeed((prev) => {
-              const alivePrev = prev.filter((item) => now - item.createdAt < KILL_FEED_TTL_MS);
-              return [...newKills.reverse(), ...alivePrev].slice(0, KILL_FEED_MAX_ITEMS);
-            });
-          } else {
-            setKillFeed((prev) => {
-              const filtered = prev.filter((item) => now - item.createdAt < KILL_FEED_TTL_MS);
-              return filtered.length === prev.length ? prev : filtered;
-            });
+            pendingKills.push(...newKills);
           }
 
           const newLasers = extractLaserFlashesFromEvents(frame.events, now);
           if (newLasers.length > 0) {
-            setEventLasers((prev) => [
-              ...prev.filter((l) => l.expiresAt > now),
-              ...newLasers,
-            ]);
+            pendingLasers.push(...newLasers);
           }
 
           const tankMap = new Map(frame.tanks.map((t) => [t.id, t]));
-          const newExplosions: ActiveExplosion[] = [];
           frame.events.forEach((ev, idx) => {
             if (ev.type !== 'tank_killed') return;
             const vid = typeof ev.victim_id === 'string' ? ev.victim_id : '';
@@ -154,7 +227,7 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
             const x = typeof ev.victim_x === 'number' ? ev.victim_x : victim?.x;
             const y = typeof ev.victim_y === 'number' ? ev.victim_y : victim?.y;
             if (typeof x === 'number' && typeof y === 'number') {
-              newExplosions.push({
+              pendingExplosions.push({
                 id: `${ev.tick ?? frame.tick}_${idx}_${vid}`,
                 x,
                 y,
@@ -164,13 +237,8 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
               });
             }
           });
-          if (newExplosions.length > 0) {
-            setExplosions((prev) => [
-              ...prev.filter((ex) => now - ex.startedAt < ex.durationMs),
-              ...newExplosions,
-            ]);
-          }
         }
+        scheduleFlush();
       }
     };
 
@@ -187,6 +255,7 @@ export function useArenaSocket(wsPathOrUrl: string | null): ArenaSocketState {
 
     return () => {
       disposed = true;
+      cancelPendingFlush();
       if (wsRef.current === socket) {
         wsRef.current = null;
       }

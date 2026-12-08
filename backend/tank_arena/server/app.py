@@ -31,6 +31,20 @@ def create_app(
     explicit_config_path = Path(config_path) if config_path is not None else None
     sessions: dict[str, MatchSession] = {}
 
+    def _evict_idle_session(mid: str) -> None:
+        sess = sessions.get(mid)
+        if sess is not None and not sess.clients:
+            sessions.pop(mid, None)
+            sess.close_bots()
+
+    def _prune_disconnected_sessions() -> None:
+        for mid, sess in list(sessions.items()):
+            if not sess.clients and (
+                sess.ever_connected or sess._bots_closed or sess.engine.world.match_over
+            ):
+                sessions.pop(mid, None)
+                sess.close_bots()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
@@ -103,12 +117,14 @@ def create_app(
                 repo_root=root,
                 config_path=app.state.config_path,
             )
+            _prune_disconnected_sessions()
             session = MatchSession(
                 config=cfg,
                 seed=seed,
                 repo_root=root,
                 save_replay=save_replay,
                 fixed_seed=fixed_seed,
+                on_idle_cleanup=_evict_idle_session,
             )
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=exc.errors()) from exc
@@ -235,6 +251,7 @@ def create_app(
             return
 
         await websocket.accept()
+        session.ever_connected = True
         session.clients.add(websocket)
         await websocket.send_json(session.init_frame())
         if session._last_snapshot is not None:
