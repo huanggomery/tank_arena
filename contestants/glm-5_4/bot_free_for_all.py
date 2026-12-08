@@ -25,7 +25,9 @@ Design overview
   (1 HP, self damage enabled).
 * Navigation keeps a stand-off distance: kite away when an enemy is close
   without a firing line, hunt to ~340 px otherwise, grab power-ups when nobody
-  is near, and leave the poison zone early.
+  is near, and leave the poison zone early.  While kiting from an enemy closer
+  than ~300 px the hull already points at it (backing off at a steady speed), so
+  the gun is ready the moment the firing line opens.
 """
 
 import math
@@ -39,6 +41,27 @@ DT = 1.0 / 60.0
 _EMPTY: frozenset = frozenset()
 TRACE_PATH = os.environ.get("GLM54_TRACE")
 HORIZON = 32
+FWD, BWD, ACC, DEC = 150.0, 100.0, 900.0, 1100.0  # engine speed limits, as in Maze.step
+
+
+def _osc_segs(v: float, d: int, H: int):
+    """Move schedule of the speed oscillation: ``d`` (+1 / -1) is held until the engine's
+    acceleration has carried the speed from ``v`` to its extreme in that direction, then
+    the other way, and so on until ``H`` frames are covered: the speed never settles."""
+    segs = []
+    left = H
+    while left > 0:
+        t = FWD if d > 0 else -BWD
+        if abs(v) < 1e-6 or v * t > 0.0:
+            dt = abs(t - v) / (ACC if abs(t) > abs(v) else DEC)
+        else:
+            dt = abs(v) / DEC + abs(t) / ACC
+        n = min(left, max(1, math.ceil(dt / DT - 1e-6)))
+        segs.append((n, d))
+        left -= n
+        v = t
+        d = -d
+    return segs
 
 
 def _jinks(H: int):
@@ -105,6 +128,11 @@ class Glm54FreeForAllBot(BaseBot):
 
     name = "glm-5_4"
     AIM_W = 6.0  # cost per radian of mean hull deviation from the gun line in a duel
+    DUEL_D = 0.0  # distance held to the enemy under fire (close in from afar); 0 = back off
+    KITE_D = 420.0  # an enemy this close without a firing line is kited away from
+    SHIELD_D = 260.0  # shields are stripped (one round each) only inside this distance
+    SHIELD_HIT = 150.0  # shield used when the cost of the bullets about to hit exceeds this
+    PRE_D = 300.0  # no firing line, enemy closer than this: hull held on it while backing off
 
     def __init__(self) -> None:
         self.params: GameParams = DEFAULT_PARAMS
@@ -127,6 +155,7 @@ class Glm54FreeForAllBot(BaseBot):
         self.target_cell = None
         self.item_pos = None
         self.mode = "roam"
+        self._osc = -1  # direction (+1 / -1) of the duel speed oscillation in progress
         self.dist_c = None
         self.dist_c_sig = None
         self.step = 3.4 * DT
@@ -152,7 +181,9 @@ class Glm54FreeForAllBot(BaseBot):
         if TRACE_PATH:
             try:
                 import uuid
-                self._trace = open(f"{TRACE_PATH}_{os.getpid()}_{uuid.uuid4().hex[:8]}.jsonl", "w")
+                # the loading directory tells apart bots that share this code (sparring copies)
+                who = os.path.basename(os.path.dirname(os.path.abspath(__file__)))
+                self._trace = open(f"{TRACE_PATH}_{who}_{os.getpid()}_{uuid.uuid4().hex[:8]}.jsonl", "w")
             except Exception:
                 self._trace = None
 
@@ -344,7 +375,7 @@ class Glm54FreeForAllBot(BaseBot):
                 target = best[1]
                 self.item_pos = (best[2], best[3])
                 self.mode = "item"
-            elif ne is not None and nd < 420.0:
+            elif ne is not None and nd < self.KITE_D:
                 # too close for comfort without a firing line: open the gap
                 best = None
                 for c, d in dist.items():
@@ -536,7 +567,7 @@ class Glm54FreeForAllBot(BaseBot):
             mv, tn = seq[k]
             x, y, a, v = step(x, y, a, v, mv, tn, obstacles=obstacles)
             traj.append((x, y))
-            for (bp, w) in tp:
+            for (bp, w, _real) in tp:
                 bx, by = bp[k]
                 d2 = (bx - x) ** 2 + (by - y) ** 2
                 if d2 < 529.0:
@@ -557,31 +588,30 @@ class Glm54FreeForAllBot(BaseBot):
                 cost += 2.0
         return cost, traj, still
 
-    def _choose(self, me, nom, alts, H: int, obstacles, threats, cx, cy, aim, radial, hd):
-        """Return (mv, tn, traj, real_cost, nominal_cost).
+    def _threat_points(self, threats, n: int):
+        """Per threat (see ``_threats``): its positions over the next ``n`` frames,
+        the weight and whether it is a real bullet."""
+        mz = self.maze
+        return [([mz.point_at(pts, cum, s0 + k * DT * speed) for k in range(n)], w, real)
+                for (pts, cum, s0, speed, w, real) in threats]
 
-        ``nom`` is the nominal manoeuvre and ``alts`` manoeuvres with the same
-        intent; emergency manoeuvres are tried only when all of those are unsafe.
+    def _choose(self, me, nom, alts, H: int, obstacles, tp, cx, cy, aim, radial, hd):
+        """Return (seq, traj, real_cost, nominal_cost): the manoeuvre chosen among ``nom``
+        (nominal) and ``alts`` (same intent) and its trajectory.
+
+        Emergency manoeuvres are tried only when all of those are still hit.
         ``aim`` (direction to the target) biases the choice towards manoeuvres
         that keep the gun usable, ``hd`` is the heading emergency manoeuvres
         steer towards.
         """
-        mz = self.maze
-        tp = []
-        real_idx = []
-        tail = 24
-        for i, (pts, cum, s0, speed, w, real) in enumerate(threats):
-            bp = [mz.point_at(pts, cum, s0 + k * DT * speed) for k in range(H + tail)]
-            tp.append((bp, w))
-            if real:
-                real_idx.append(i)
+        tail = len(tp[0][0]) - H if tp else 0
 
         def tail_danger(tr):
             # assume we stop at the end of the horizon: bullets arriving shortly after
             x, y = tr[-1]
             c = 0.0
             for k in range(H, H + tail, 4):
-                for (bp, w) in tp:
+                for (bp, w, _real) in tp:
                     bx, by = bp[k]
                     d2 = (bx - x) ** 2 + (by - y) ** 2
                     if d2 < 1600.0:
@@ -597,9 +627,10 @@ class Glm54FreeForAllBot(BaseBot):
             c, tr, st = self._rollout(me, seq, H, obstacles, tp, cx, cy)
             c += tail_danger(tr)
             if radial is not None:
-                # duel: only the radial intent (opening the gap) counts
-                ex, ey = radial
-                prog = math.hypot(ex - tr[-1][0], ey - tr[-1][1]) - math.hypot(ex - me.x, ey - me.y)
+                # duel: only the radial intent counts (sgn = -1 opening the gap,
+                # +1 closing it while still approaching the target)
+                ex, ey, sgn = radial
+                prog = sgn * (math.hypot(ex - tr[-1][0], ey - tr[-1][1]) - math.hypot(ex - me.x, ey - me.y))
             else:
                 ex, ey = tr[-1]
                 prog = math.hypot(cx - me.x, cy - me.y) - math.hypot(cx - ex, cy - ey)
@@ -633,16 +664,20 @@ class Glm54FreeForAllBot(BaseBot):
                 c, tr = score(seq, False)
                 if c < best[0]:
                     best = (c, seq, tr)
-        real_cost = 0.0
-        if real_idx:
-            for k, (x, y) in enumerate(best[2]):
-                for i in real_idx:
-                    bp, w = tp[i]
-                    bx, by = bp[k]
-                    d2 = (bx - x) ** 2 + (by - y) ** 2
-                    if d2 < 484.0:
-                        real_cost += 440.0 - 400.0 * math.sqrt(d2) / 22.0
-        return best[1][0][0], best[1][0][1], best[2], real_cost, c0
+        return best[1], best[2], self._hit_cost(best[2], tp), c0
+
+    def _hit_cost(self, traj, tp) -> float:
+        """Cost of the real bullets that pass inside the hit radius along ``traj``."""
+        c = 0.0
+        for k, (x, y) in enumerate(traj):
+            for bp, w, real in tp:
+                if not real:
+                    continue
+                bx, by = bp[k]
+                d2 = (bx - x) ** 2 + (by - y) ** 2
+                if d2 < 484.0:
+                    c += w * (440.0 - 400.0 * math.sqrt(d2) / 22.0)
+        return c
 
     # ------------------------------------------------------------------- firing
     def _fire_decision(self, obs: Observation, me, traj, H: int):
@@ -672,8 +707,12 @@ class Glm54FreeForAllBot(BaseBot):
             if dist <= p.tank_radius + p.bullet_radius + p.barrel_length + 2.0 and not e.shield:
                 ang = math.atan2(e.y - sy, e.x - sx)
                 for tn_ in (0, 1, -1):
-                    if abs(wrap_angle(ang - (me.angle + tn_ * st))) < 0.35 and self._muzzle(me.x, me.y, me.angle + tn_ * st)[4] is False:
-                        return True, tn_, None
+                    if abs(wrap_angle(ang - (me.angle + tn_ * st))) < 0.35:
+                        # the target must be reachable from the muzzle: a wall corner in
+                        # between sends the round straight back into us
+                        mx, my_, _, _, stuck = self._muzzle(me.x, me.y, me.angle + tn_ * st)
+                        if not stuck and mz.los(mx, my_, e.x, e.y):
+                            return True, tn_, None
             t = dist / speed
             px, py = self._predict(e, t)
             t = math.hypot(px - sx, py - sy) / speed
@@ -701,7 +740,8 @@ class Glm54FreeForAllBot(BaseBot):
                 loose = -6.0 if me.ammo >= 3 else loose
             q_al = hr - margin
             if e.shield:
-                q_al = -99.0
+                # a shield soaks up one round: strip it only close enough for a follow-up
+                q_al = -99.0 if D > self.SHIELD_D else q_al - 8.0
             if q_al <= loose:
                 if dbg is not None:
                     dbg.append([round(D), "lowq", round(q_al, 1)])
@@ -774,7 +814,10 @@ class Glm54FreeForAllBot(BaseBot):
         if not item:
             return False
         if "shield" in item:
-            if real_cost > 300.0:
+            if real_cost > self.SHIELD_HIT:
+                return True
+            if combat and D_near < 180.0:
+                # knife fight: the shield only counts while it lasts, so do not hoard it
                 return True
             if self.final and combat and D_near < 420.0:
                 return True
@@ -786,10 +829,12 @@ class Glm54FreeForAllBot(BaseBot):
         return False
 
     def _laser_ok(self, obs: Observation, me, real_cost: float) -> bool:
+        """A laser is worth its 0.15 s stand-still when a target will be on the beam
+        (allowing for its motion during the charge)."""
         mz = self.maze
         p = self.params
         cd = p.laser_charge_duration
-        if real_cost > 50.0 or me.ammo < 3:
+        if real_cost > 50.0:
             return False
         reach = p.laser_max_length_cells * p.cell_size
         ux, uy = math.cos(me.angle), math.sin(me.angle)
@@ -802,13 +847,13 @@ class Glm54FreeForAllBot(BaseBot):
             if d < 45.0 or d > reach or e.shield:
                 continue
             lat = abs((px - me.x) * uy - (py - me.y) * ux)
-            if lat > 5.0:
+            if lat > 8.0:
                 continue
             radial = abs((px - me.x) * ux + (py - me.y) * uy)
             if not mz.los(me.x, me.y, me.x + ux * radial, me.y + uy * radial):
                 continue
             move_lat = abs(e.vx * -uy + e.vy * ux) * cd
-            if e.charge <= 0.0 and (move_lat > 6.0 or abs(e.omega) > 0.6):
+            if e.charge <= 0.0 and (move_lat > 12.0 or abs(e.omega) > 1.0):
                 continue
             return True
         return False
@@ -820,18 +865,23 @@ class Glm54FreeForAllBot(BaseBot):
         myc = mz.cell_of(me.x, me.y)
         self.final = bool(obs.final_showdown)
         self._dbg = {"c": None}
-        # nearest visible enemy
-        near = None
+        near = None  # nearest enemy: fought when it has a firing line, else pre-aimed at
+        near_los = None
         for e in self.enemies.values():
             D = math.hypot(e.x - me.x, e.y - me.y)
             if near is None or D < near[0]:
                 near = (D, e)
+            if D < 680.0 and (near_los is None or D < near_los[0]) and mz.los(me.x, me.y, e.x, e.y):
+                near_los = (D, e)
         D_near, e_near = (near if near is not None else (1e9, None))
         combat = False
+        pre = False  # pre-aim: no firing line, hull held on the nearest enemy anyway
         aim_phi = None
-        if e_near is not None and D_near < 680.0 and mz.los(me.x, me.y, e_near.x, e_near.y):
+        sgn = -1.0
+        if near_los is not None and near_los[1] is e_near:
             if self.final or (myc not in self.hazard and myc not in self.warning):
                 combat = True
+                D_near, e_near = near_los
         obstacles = [(e.x, e.y, p.tank_radius) for e in self.enemies.values()]
         H = HORIZON
         if combat:
@@ -843,41 +893,76 @@ class Glm54FreeForAllBot(BaseBot):
             px, py = self._predict(e_near, D_near / sp)
             aim_phi = math.atan2(py - me.y, px - me.x)
             heading = aim_phi
-            nominal = self._pattern(me, aim_phi, ((HORIZON, -1),), HORIZON)
-            alts = [self._pattern(me, aim_phi, segs, HORIZON) for segs in _jinks(HORIZON)]
+            # hold the gun on the target and hold the distance DUEL_D: outside it close
+            # in (forward gear is the faster one), inside it back off
+            sgn = 1.0 if 0.0 < self.DUEL_D < D_near else -1.0
+            if self.final:
+                nominal = self._pattern(me, aim_phi, ((HORIZON, int(sgn)),), HORIZON)
+                alts = [self._pattern(me, aim_phi, segs, HORIZON) for segs in _jinks(HORIZON)]
+            else:
+                # never settle at a constant speed: a gun that leads our current speed is
+                # then always wrong (the rollouts still pick the phase that dodges the
+                # bullets in flight); the plain jinks remain available as alternatives
+                nominal = self._pattern(me, aim_phi, _osc_segs(me.speed, self._osc, HORIZON), HORIZON)
+                alts = [self._pattern(me, aim_phi, segs, HORIZON) for segs in _jinks(HORIZON)]
+                alts.insert(0, self._pattern(me, aim_phi, _osc_segs(me.speed, -self._osc, HORIZON), HORIZON))
             nmv, ntn = nominal[0]
-            cx = me.x - math.cos(aim_phi) * 60.0
-            cy = me.y - math.sin(aim_phi) * 60.0
+            cx = me.x + sgn * math.cos(aim_phi) * 60.0
+            cy = me.y + sgn * math.sin(aim_phi) * 60.0
         else:
             alts = []
             cx, cy, last = self._carrot(obs, me, myc)
-            if self.mode == "hunt" and self.target_cell is not None:
-                if D_near < 300.0:
-                    cx, cy = me.x, me.y
-                    last = True
-            hd = math.atan2(cy - me.y, cx - me.x)
-            if last and math.hypot(cx - me.x, cy - me.y) < 10.0:
-                nominal = [(0, 0)] * H
-            else:
-                nominal = self._seq_to(me, hd, 1, H)
+            if e_near is not None and D_near < self.PRE_D and self.mode == "kite" and not self.final:
+                # no firing line yet, but the enemy is close: the line may open within a
+                # frame or two, so the hull is held on it (as in a duel) while backing off
+                heading = math.atan2(e_near.y - me.y, e_near.x - me.x)
+                cx = me.x - math.cos(heading) * 60.0
+                cy = me.y - math.sin(heading) * 60.0
+                nominal = self._pattern(me, heading, ((HORIZON, -1),), HORIZON)
+                alts = [self._pattern(me, heading, segs, HORIZON) for segs in _jinks(HORIZON)]
+                pre = True
+                aim_phi = heading
+            if not pre:
+                if self.mode == "hunt" and self.target_cell is not None:
+                    if D_near < 300.0:
+                        cx, cy = me.x, me.y
+                        last = True
+                hd = math.atan2(cy - me.y, cx - me.x)
+                if last and math.hypot(cx - me.x, cy - me.y) < 10.0:
+                    nominal = [(0, 0)] * H
+                else:
+                    nominal = self._seq_to(me, hd, 1, H)
             nmv, ntn = nominal[0]
         threats = self._threats(me, H)
         traj = None
         real_cost = 0.0
+        seq = None
+        tp = ()
         if threats:
-            mv, tn, traj, real_cost, _c0 = self._choose(
-                me, nominal, alts, H, obstacles, threats, cx, cy,
-                aim_phi if combat else None, (e_near.x, e_near.y) if combat else None,
-                heading if combat else hd)
+            tp = self._threat_points(threats, H + 24)
+            seq, traj, real_cost, _c0 = self._choose(
+                me, nominal, alts, H, obstacles, tp, cx, cy,
+                aim_phi if (combat or pre) else None,
+                (e_near.x, e_near.y, sgn) if (combat or pre) else None,
+                heading if (combat or pre) else hd)
+            mv, tn = seq[0]
             traj = self._rollout(me, [(mv, tn)] * H, H, obstacles, (), cx, cy)[1]
         else:
             mv, tn = nmv, ntn
         fire, fturn, aim = self._fire_decision(obs, me, traj, H)
         if fire:
-            if not real_cost or fturn == tn:
+            if fturn == tn:
                 tn = fturn
+            elif seq is not None:
+                # the shot needs its own turn this frame: keep it when the rest of the
+                # chosen manoeuvre still clears every bullet with that turn
+                rest = [(mv, fturn)] + list(seq[1:])
+                if self._hit_cost(self._rollout(me, rest, H, obstacles, (), cx, cy)[1], tp) > 0.0:
+                    fire = False
+                else:
+                    tn = fturn
             else:
-                fire = False
+                tn = fturn
         elif aim is not None and not combat and real_cost < 50.0:
             d = wrap_angle(aim - me.angle)
             if abs(d) > self.step * 0.5:
@@ -885,8 +970,10 @@ class Glm54FreeForAllBot(BaseBot):
             if mv > 0 and abs(d) > 0.95:
                 mv = 0
         use = self._use_item(obs, me, real_cost, combat, D_near)
-        self._dbg.update({"mode": self.mode, "combat": combat, "D": round(D_near), "real": round(real_cost),
-                          "nthr": len(threats)})
+        if (combat or pre) and not self.final and mv:
+            self._osc = mv  # the oscillation goes on from the manoeuvre actually flown
+        self._dbg.update({"mode": self.mode, "combat": combat, "pre": pre, "D": round(D_near),
+                          "real": round(real_cost), "nthr": len(threats)})
         return Action(move=mv, turn=tn, fire=fire, use_item=use)  # type: ignore[arg-type]
 
     def act(self, obs: Observation) -> Action:
