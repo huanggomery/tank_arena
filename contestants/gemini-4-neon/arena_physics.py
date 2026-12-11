@@ -1,947 +1,238 @@
 # ==============================================================================
 # PLATFORM-PROVIDED FILE — DO NOT EDIT MANUALLY
-# 1:1 mirror of Tank Arena's deterministic physics & collision engine.
+# Public physics & collision query interface backed by Tank Arena's native engine.
 # ==============================================================================
+"""1:1 确定性物理与碰撞判定接口（底层由平台原生 C++ 物理内核驱动）。
+
+本文件直接转发至 `tank_arena_sdk.physics`，保证与正式比赛仿真引擎 1:1 完全一致，
+且不暴露底层实现源码。可直接按需导入并调用下列类型与函数。
+
+性能提示：
+    1. `obs.walls` 已在引擎侧缓存为不可变元组，直接传 `walls=obs.walls` 即可自动命中
+       C++ 预编译缓存（零拷贝、与显式 `compile_walls` 同速）。
+    2. 若需对自定义筛选后的墙体列表反复查询，可先调用 `compile_walls(custom_walls)`
+       预编译一次后复用。
+
+快速示例：
+    >>> from arena_physics import (
+    ...     CircleTarget, segment_hits_any_wall, step_bullet_ccd, trace_laser_beam,
+    ... )
+    >>> # 1. 判断与敌人之间是否有无墙遮挡的直瞄视线（约 0.15 us）
+    >>> has_los = not segment_hits_any_wall(me.x, me.y, enemy.x, enemy.y, obs.walls)
+    >>> # 2. 预测在飞子弹未来 0.5s 的多跳反弹路径与命中（约 2 us）
+    >>> res = step_bullet_ccd(b.x, b.y, b.vx, b.vy, b.bounces_left, obs.walls, dt=0.5)
+"""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-import math
-from typing import Protocol
-
-EPS = 1e-9
-U_EPS = 1e-9
-T_TIE_EPS = 1e-6
-RAY_NUDGE = 1e-4
-
-
-class WallLike(Protocol):
-    """Structural interface satisfied by both core WallSegment and SDK WallView."""
-
-    @property
-    def x1(self) -> float: ...
-    @property
-    def y1(self) -> float: ...
-    @property
-    def x2(self) -> float: ...
-    @property
-    def y2(self) -> float: ...
-
-
-@dataclass(frozen=True)
-class CircleTarget:
-    target_id: str
-    x: float
-    y: float
-    radius: float
-
-
-@dataclass(frozen=True)
-class BulletStepResult:
-    x: float
-    y: float
-    vx: float
-    vy: float
-    bounces_left: int
-    bounces_this_step: int
-    hit_target_id: str | None
-    hit_pos: tuple[float, float] | None
-    destroyed_by_bounce_limit: bool
-    path_points: tuple[tuple[float, float], ...]
-
-
-@dataclass(frozen=True)
-class MuzzleSpawnResult:
-    x: float
-    y: float
-    vx: float
-    vy: float
-    bounces_left: int
-    bounce_count: int
-    hit_target_id: str | None
-    hit_pos: tuple[float, float] | None
-    destroyed: bool
-
-
-@dataclass(frozen=True)
-class LaserTargetHit:
-    target_id: str
-    segment_index: int
-    x: float
-    y: float
-    distance_along_beam: float
-
-
-@dataclass(frozen=True)
-class LaserTraceResult:
-    points: tuple[tuple[float, float], ...]
-    hits: tuple[LaserTargetHit, ...]
-    total_length: float
-    bounces_used: int
-
-
-def world_to_cell(
-    x: float,
-    y: float,
-    cols: int,
-    rows: int,
-    cell_size: float,
-) -> tuple[int, int]:
-    """Exact world-to-grid cell mapping used for hazard checks and spawns."""
-    col = max(0, min(int(cols) - 1, int(x // cell_size)))
-    row = max(0, min(int(rows) - 1, int(y // cell_size)))
-    return (col, row)
-
-
-def cell_center(col: int, row: int, cell_size: float) -> tuple[float, float]:
-    """Exact center world coordinates of grid cell (col, row)."""
-    return ((col + 0.5) * cell_size, (row + 0.5) * cell_size)
-
-
-def is_within_pickup_radius(
-    tank_x: float,
-    tank_y: float,
-    pickup_x: float,
-    pickup_y: float,
-    pickup_radius: float = 24.0,
-) -> bool:
-    """Exact power-up pickup collision test."""
-    return math.hypot(tank_x - pickup_x, tank_y - pickup_y) <= pickup_radius
-
-
-def can_bullet_hit_target(
-    target_id: str,
-    owner_id: str,
-    bounces_made: int,
-    age: float,
-    self_damage_enabled: bool = True,
-    self_damage_grace: float = 0.15,
-) -> bool:
-    """Exact bullet hit eligibility rule (including self-damage grace & bounce rule)."""
-    if target_id != owner_id:
-        return True
-    if not self_damage_enabled:
-        return False
-    return bounces_made > 0 or age >= self_damage_grace
-
-
-def can_laser_hit_target(
-    target_id: str,
-    shooter_id: str,
-    segment_index: int,
-    self_damage_enabled: bool = True,
-) -> bool:
-    """Exact laser hit eligibility rule (segment 0 never self-damages)."""
-    if target_id != shooter_id:
-        return True
-    return segment_index > 0 and self_damage_enabled
-
-
-def closest_point_on_segment(
-    px: float,
-    py: float,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-) -> tuple[float, float]:
-    abx = x2 - x1
-    aby = y2 - y1
-    ab_len_sq = abx * abx + aby * aby
-    if ab_len_sq <= EPS:
-        return (x1, y1)
-    s = max(0.0, min(1.0, ((px - x1) * abx + (py - y1) * aby) / ab_len_sq))
-    return (x1 + s * abx, y1 + s * aby)
-
-
-def resolve_circle_walls(
-    x: float,
-    y: float,
-    prev_x: float,
-    prev_y: float,
-    radius: float,
-    walls: Sequence[WallLike],
-    arena_width: float,
-    arena_height: float,
-    passes: int = 3,
-    obstacles: Sequence[CircleTarget] = (),
-) -> tuple[float, float]:
-    """Resolve circle collisions against static circular obstacles (other tanks), walls, and arena bounds.
-
-    Static obstacles are never moved (a moving tank cannot push other tanks).
-    """
-    nx, ny = float(x), float(y)
-    r_sq = radius * radius
-
-    for _ in range(max(1, passes)):
-        for obs in obstacles:
-            min_dist = radius + obs.radius
-            dx = nx - obs.x
-            dy = ny - obs.y
-            dist_sq = dx * dx + dy * dy
-            if dist_sq < min_dist * min_dist:
-                if dist_sq > EPS * EPS:
-                    dist = math.sqrt(dist_sq)
-                    push = min_dist - dist
-                    nx += (dx / dist) * push
-                    ny += (dy / dist) * push
-                else:
-                    pdx = prev_x - obs.x
-                    pdy = prev_y - obs.y
-                    pdist = math.hypot(pdx, pdy)
-                    if pdist > EPS:
-                        nx = obs.x + (pdx / pdist) * min_dist
-                        ny = obs.y + (pdy / pdist) * min_dist
-                    else:
-                        nx = obs.x + min_dist
-                        ny = obs.y
-
-        for w in walls:
-            cx, cy = closest_point_on_segment(nx, ny, w.x1, w.y1, w.x2, w.y2)
-            dx = nx - cx
-            dy = ny - cy
-            dist_sq = dx * dx + dy * dy
-            if dist_sq < r_sq:
-                if dist_sq > EPS * EPS:
-                    dist = math.sqrt(dist_sq)
-                    push = radius - dist
-                    nx += (dx / dist) * push
-                    ny += (dy / dist) * push
-                else:
-                    abx = w.x2 - w.x1
-                    aby = w.y2 - w.y1
-                    ab_len = math.hypot(abx, aby)
-                    if ab_len > EPS:
-                        unx, uny = -aby / ab_len, abx / ab_len
-                    else:
-                        unx, uny = 1.0, 0.0
-                    if (prev_x - cx) * unx + (prev_y - cy) * uny < -EPS:
-                        unx, uny = -unx, -uny
-                    nx = cx + unx * radius
-                    ny = cy + uny * radius
-
-        nx = max(radius, min(arena_width - radius, nx))
-        ny = max(radius, min(arena_height - radius, ny))
-
-    # Wedge guard: prevent squeezing into an obstacle when pinned against walls/other tanks.
-    if obstacles:
-        for obs in obstacles:
-            min_dist = radius + obs.radius
-            thresh = max(0.0, min_dist - 1e-4)
-            new_dist_sq = (nx - obs.x) ** 2 + (ny - obs.y) ** 2
-            if new_dist_sq < thresh * thresh:
-                prev_dist_sq = (prev_x - obs.x) ** 2 + (prev_y - obs.y) ** 2
-                if prev_dist_sq >= thresh * thresh or new_dist_sq < prev_dist_sq:
-                    return (float(prev_x), float(prev_y))
-
-    return (nx, ny)
-
-
-resolve_circle_obstacles = resolve_circle_walls
-
-
-def advance_tank_speed(
-    current_speed: float,
-    move: int,
-    forward_speed: float = 150.0,
-    backward_speed: float = 100.0,
-    acceleration: float = 900.0,
-    deceleration: float = 1100.0,
-    dt: float = 1.0 / 60.0,
-) -> float:
-    """Advance signed tank linear speed along its heading with acceleration/deceleration inertia."""
-    move_i = max(-1, min(1, int(move)))
-    target = forward_speed if move_i > 0 else (-backward_speed if move_i < 0 else 0.0)
-    if acceleration <= 0.0 or deceleration <= 0.0 or dt <= 0.0:
-        return target
-
-    v = float(current_speed)
-    if target == 0.0:
-        dv = deceleration * dt
-        if abs(v) <= dv:
-            return 0.0
-        return v - math.copysign(dv, v)
-
-    if v == 0.0 or (v * target) > 0.0:
-        rate = acceleration if abs(target) > abs(v) else deceleration
-        delta = target - v
-        step = rate * dt
-        if abs(delta) <= step:
-            return target
-        return v + math.copysign(step, delta)
-
-    # Reversing direction: brake to 0 using deceleration, then accelerate with remaining dt
-    t_zero = abs(v) / deceleration
-    if dt <= t_zero:
-        return v - math.copysign(deceleration * dt, v)
-    rem_dt = dt - t_zero
-    accel_step = acceleration * rem_dt
-    if accel_step >= abs(target):
-        return target
-    return math.copysign(accel_step, target)
-
-
-def step_tank_kinematics_inertial(
-    x: float,
-    y: float,
-    angle: float,
-    current_speed: float,
-    move: int,
-    turn: int,
-    walls: Sequence[WallLike],
-    arena_width: float,
-    arena_height: float,
-    dt: float,
-    tank_radius: float = 14.0,
-    forward_speed: float = 150.0,
-    backward_speed: float = 100.0,
-    acceleration: float = 900.0,
-    deceleration: float = 1100.0,
-    turn_speed: float = 3.4,
-    relaxation_passes: int = 3,
-    obstacles: Sequence[CircleTarget] = (),
-) -> tuple[float, float, float, float]:
-    """Advance tank pose and linear speed by one step with inertia and wall sliding."""
-    move_i = max(-1, min(1, int(move)))
-    turn_i = max(-1, min(1, int(turn)))
-    new_angle = (angle + turn_i * turn_speed * dt) % math.tau
-    new_speed = advance_tank_speed(
-        current_speed=current_speed,
-        move=move_i,
-        forward_speed=forward_speed,
-        backward_speed=backward_speed,
-        acceleration=acceleration,
-        deceleration=deceleration,
-        dt=dt,
-    )
-    ux = math.cos(new_angle)
-    uy = math.sin(new_angle)
-    cand_x = x + ux * new_speed * dt
-    cand_y = y + uy * new_speed * dt
-    fx, fy = resolve_circle_walls(
-        cand_x,
-        cand_y,
-        x,
-        y,
-        tank_radius,
-        walls,
-        arena_width,
-        arena_height,
-        passes=relaxation_passes,
-        obstacles=obstacles,
-    )
-    if dt > EPS:
-        achieved = ((fx - x) * ux + (fy - y) * uy) / dt
-        if new_speed >= 0.0:
-            actual_speed = max(0.0, min(new_speed, achieved))
-        else:
-            actual_speed = min(0.0, max(new_speed, achieved))
-    else:
-        actual_speed = new_speed
-    return (fx, fy, new_angle, actual_speed)
-
-
-def step_tank_kinematics(
-    x: float,
-    y: float,
-    angle: float,
-    move: int,
-    turn: int,
-    walls: Sequence[WallLike],
-    arena_width: float,
-    arena_height: float,
-    dt: float,
-    tank_radius: float = 14.0,
-    forward_speed: float = 150.0,
-    backward_speed: float = 100.0,
-    turn_speed: float = 3.4,
-    relaxation_passes: int = 3,
-    obstacles: Sequence[CircleTarget] = (),
-) -> tuple[float, float, float]:
-    """Advance tank pose by one step with wall sliding and non-pushing tank-to-tank collision."""
-    move_i = max(-1, min(1, int(move)))
-    turn_i = max(-1, min(1, int(turn)))
-    new_angle = (angle + turn_i * turn_speed * dt) % math.tau
-    speed = forward_speed if move_i > 0 else (-backward_speed if move_i < 0 else 0.0)
-    cand_x = x + math.cos(new_angle) * speed * dt
-    cand_y = y + math.sin(new_angle) * speed * dt
-    fx, fy = resolve_circle_walls(
-        cand_x,
-        cand_y,
-        x,
-        y,
-        tank_radius,
-        walls,
-        arena_width,
-        arena_height,
-        passes=relaxation_passes,
-        obstacles=obstacles,
-    )
-    return (fx, fy, new_angle)
-
-
-def segment_intersection(
-    ax: float,
-    ay: float,
-    dx: float,
-    dy: float,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    t_min: float = 0.0,
-) -> tuple[float, float] | None:
-    wx = x2 - x1
-    wy = y2 - y1
-    denom = dx * wy - dy * wx
-    if abs(denom) <= EPS:
-        return None
-    qpx = x1 - ax
-    qpy = y1 - ay
-    t = (qpx * wy - qpy * wx) / denom
-    u = (qpx * dy - qpy * dx) / denom
-    if (t_min - EPS) <= t <= (1.0 + EPS) and (-U_EPS) <= u <= (1.0 + U_EPS):
-        return (max(0.0, min(1.0, t)), max(0.0, min(1.0, u)))
-    return None
-
-
-def segment_circle_intersection(
-    ax: float,
-    ay: float,
-    dx: float,
-    dy: float,
-    cx: float,
-    cy: float,
-    radius: float,
-) -> float | None:
-    fx = ax - cx
-    fy = ay - cy
-    a = dx * dx + dy * dy
-    c = fx * fx + fy * fy - radius * radius
-    if c <= 0.0:
-        return 0.0
-    if a <= EPS:
-        return None
-    b = 2.0 * (fx * dx + fy * dy)
-    disc = b * b - 4.0 * a * c
-    if disc < 0.0:
-        return None
-    t = (-b - math.sqrt(disc)) / (2.0 * a)
-    if 0.0 <= t <= 1.0:
-        return t
-    return None
-
-
-def _segment_blocked_by_wall(
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    walls: Sequence[WallLike],
-) -> bool:
-    dx = x2 - x1
-    dy = y2 - y1
-    if dx * dx + dy * dy <= EPS * EPS:
-        return False
-    for w in walls:
-        hit = segment_intersection(x1, y1, dx, dy, w.x1, w.y1, w.x2, w.y2, t_min=0.0)
-        if hit is not None:
-            t_hit, _ = hit
-            if 0.0 <= t_hit < 1.0 - EPS:
-                return True
-    return False
-
-
-def _wall_outward_normal(w: WallLike, vx: float, vy: float) -> tuple[float, float] | None:
-    wx = w.x2 - w.x1
-    wy = w.y2 - w.y1
-    w_len = math.hypot(wx, wy)
-    if w_len <= EPS:
-        return None
-    nx, ny = -wy / w_len, wx / w_len
-    if vx * nx + vy * ny > 0.0:
-        nx, ny = -nx, -ny
-    return (nx, ny)
-
-
-def _find_flat_barrier_for_wall(
-    w_cand: WallLike,
-    hx: float,
-    hy: float,
-    vx: float,
-    vy: float,
-    walls: Sequence[WallLike],
-) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    wx = w_cand.x2 - w_cand.x1
-    wy = w_cand.y2 - w_cand.y1
-    w_len = math.hypot(wx, wy)
-    if w_len <= EPS:
-        return None
-    tx, ty = wx / w_len, wy / w_len
-    normal = _wall_outward_normal(w_cand, vx, vy)
-    if normal is None:
-        return None
-    nfx, nfy = normal
-    if vx * nfx + vy * nfy >= 0.0:
-        return None
-
-    s_hit = (hx - w_cand.x1) * tx + (hy - w_cand.y1) * ty
-    px = w_cand.x1 + s_hit * tx
-    py = w_cand.y1 + s_hit * ty
-
-    collinear_tol = 1e-6
-    intervals: list[tuple[float, float]] = []
-    for w in walls:
-        lx = w.x2 - w.x1
-        ly = w.y2 - w.y1
-        if lx * lx + ly * ly <= EPS * EPS:
-            continue
-        d1 = abs((w.x1 - px) * nfx + (w.y1 - py) * nfy)
-        d2 = abs((w.x2 - px) * nfx + (w.y2 - py) * nfy)
-        if d1 <= collinear_tol and d2 <= collinear_tol:
-            s1 = (w.x1 - px) * tx + (w.y1 - py) * ty
-            s2 = (w.x2 - px) * tx + (w.y2 - py) * ty
-            intervals.append((min(s1, s2), max(s1, s2)))
-
-    cov_min: float | None = None
-    cov_max: float | None = None
-    for s_min, s_max in intervals:
-        if s_min <= collinear_tol and s_max >= -collinear_tol:
-            cov_min = s_min if cov_min is None else min(cov_min, s_min)
-            cov_max = s_max if cov_max is None else max(cov_max, s_max)
-    if cov_min is None or cov_max is None:
-        return None
-
-    changed = True
-    while changed:
-        changed = False
-        for s_min, s_max in intervals:
-            if s_min <= cov_max + collinear_tol and s_max >= cov_min - collinear_tol:
-                new_min = min(cov_min, s_min)
-                new_max = max(cov_max, s_max)
-                if new_min < cov_min - EPS or new_max > cov_max + EPS:
-                    cov_min, cov_max = new_min, new_max
-                    changed = True
-
-    if cov_min < -EPS and cov_max > EPS:
-        return ((px, py), (nfx, nfy))
-    return None
-
-
-def _find_earliest_wall_hits(
-    ox: float,
-    oy: float,
-    dx: float,
-    dy: float,
-    vx: float,
-    vy: float,
-    walls: Sequence[WallLike],
-    last_hit_wall_indices: set[int],
-) -> tuple[
-    float,
-    tuple[float, float],
-    set[int],
-    float,
-    float,
-    tuple[float, float],
-] | None:
-    hits: list[tuple[float, int, WallLike]] = []
-    for idx, w in enumerate(walls):
-        t_min = 1e-6 if idx in last_hit_wall_indices else 0.0
-        res = segment_intersection(ox, oy, dx, dy, w.x1, w.y1, w.x2, w.y2, t_min=t_min)
-        if res is not None:
-            t_hit, _ = res
-            hits.append((t_hit, idx, w))
-
-    if not hits:
-        return None
-
-    min_t = min(t for t, _, _ in hits)
-    tied = [(idx, w) for t, idx, w in hits if t - min_t <= T_TIE_EPS]
-    hx = ox + min_t * dx
-    hy = oy + min_t * dy
-
-    if len(tied) > 1:
-        barriers: list[tuple[tuple[float, float], tuple[float, float]]] = []
-        for _, w in tied:
-            barrier = _find_flat_barrier_for_wall(w, hx, hy, vx, vy, walls)
-            if barrier is not None:
-                barriers.append(barrier)
-        if barriers:
-            filtered_tied: list[tuple[int, WallLike]] = []
-            for idx, w in tied:
-                occluded = False
-                for (bpx, bpy), (bnx, bny) in barriers:
-                    d1 = (w.x1 - bpx) * bnx + (w.y1 - bpy) * bny
-                    d2 = (w.x2 - bpx) * bnx + (w.y2 - bpy) * bny
-                    if min(d1, d2) < -EPS and max(d1, d2) <= EPS:
-                        occluded = True
-                        break
-                if not occluded:
-                    filtered_tied.append((idx, w))
-            if filtered_tied:
-                tied = filtered_tied
-
-    unique_normals: list[tuple[float, float]] = []
-    for _, w in tied:
-        normal = _wall_outward_normal(w, vx, vy)
-        if normal is None:
-            continue
-        nx, ny = normal
-        if not any(nx * ux + ny * uy > 1.0 - 1e-5 for ux, uy in unique_normals):
-            unique_normals.append((nx, ny))
-
-    nvx, nvy = vx, vy
-    for nx, ny in unique_normals:
-        dot = nvx * nx + nvy * ny
-        if dot < 0.0:
-            nvx -= 2.0 * dot * nx
-            nvy -= 2.0 * dot * ny
-
-    px_n = sum(nx for nx, _ in unique_normals)
-    py_n = sum(ny for _, ny in unique_normals)
-    p_len = math.hypot(px_n, py_n)
-    if p_len > EPS:
-        pnx, pny = px_n / p_len, py_n / p_len
-    else:
-        v_len = math.hypot(nvx, nvy)
-        if v_len > EPS:
-            pnx, pny = nvx / v_len, nvy / v_len
-        else:
-            pnx, pny = 0.0, 0.0
-
-    tied_indices = {idx for idx, _ in tied}
-    return (min_t, (hx, hy), tied_indices, nvx, nvy, (pnx, pny))
-
-
-def _find_earliest_target_hit(
-    ox: float,
-    oy: float,
-    dx: float,
-    dy: float,
-    targets: Sequence[CircleTarget],
-    walls: Sequence[WallLike],
-    extra_radius: float,
-    bounces_so_far: int,
-    elapsed_in_step: float,
-    target_filter: Callable[[str, int, float], bool] | None,
-    substep_dt: float = 0.0,
-) -> tuple[float, str, tuple[float, float]] | None:
-    best_t: float | None = None
-    best_id: str | None = None
-    best_pos: tuple[float, float] | None = None
-
-    for target in targets:
-        hit_radius = target.radius + extra_radius
-        t_hit = segment_circle_intersection(ox, oy, dx, dy, target.x, target.y, hit_radius)
-        if t_hit is None:
-            continue
-        hit_time = elapsed_in_step + t_hit * substep_dt
-        if target_filter is not None and not target_filter(
-            target.target_id, bounces_so_far, hit_time
-        ):
-            continue
-        hx = ox + t_hit * dx
-        hy = oy + t_hit * dy
-        if _segment_blocked_by_wall(hx, hy, target.x, target.y, walls):
-            continue
-        if best_t is None or t_hit < best_t or (
-            abs(t_hit - best_t) <= EPS and best_id is not None and target.target_id < best_id
-        ):
-            best_t = t_hit
-            best_id = target.target_id
-            best_pos = (hx, hy)
-
-    if best_t is None or best_id is None or best_pos is None:
-        return None
-    return (best_t, best_id, best_pos)
-
-
-def step_bullet_ccd(
-    x: float,
-    y: float,
-    vx: float,
-    vy: float,
-    bounces_left: int,
-    walls: Sequence[WallLike],
-    dt: float,
-    targets: Sequence[CircleTarget] = (),
-    bullet_radius: float = 4.0,
-    max_substeps: int = 8,
-    target_filter: Callable[[str, int, float], bool] | None = None,
-) -> BulletStepResult:
-    cx, cy = float(x), float(y)
-    cvx, cvy = float(vx), float(vy)
-    rem_bounces = int(bounces_left)
-    bounces_this_step = 0
-    rem_dt = max(0.0, float(dt))
-    path_points: list[tuple[float, float]] = [(cx, cy)]
-    last_hit_walls: set[int] = set()
-
-    for _ in range(max(1, max_substeps)):
-        if rem_dt <= EPS:
-            break
-        dx = cvx * rem_dt
-        dy = cvy * rem_dt
-
-        wall_hit = _find_earliest_wall_hits(
-            cx, cy, dx, dy, cvx, cvy, walls, last_hit_walls
-        )
-        t_wall = wall_hit[0] if wall_hit is not None else None
-
-        target_hit = _find_earliest_target_hit(
-            cx,
-            cy,
-            dx,
-            dy,
-            targets,
-            walls,
-            extra_radius=bullet_radius,
-            bounces_so_far=bounces_this_step,
-            elapsed_in_step=dt - rem_dt,
-            target_filter=target_filter,
-            substep_dt=rem_dt,
-        )
-
-        wall_limit = t_wall if t_wall is not None else 1.0
-        if target_hit is not None and target_hit[0] <= wall_limit:
-            _, hit_id, hit_pos = target_hit
-            path_points.append(hit_pos)
-            return BulletStepResult(
-                x=hit_pos[0],
-                y=hit_pos[1],
-                vx=cvx,
-                vy=cvy,
-                bounces_left=rem_bounces,
-                bounces_this_step=bounces_this_step,
-                hit_target_id=hit_id,
-                hit_pos=hit_pos,
-                destroyed_by_bounce_limit=False,
-                path_points=tuple(path_points),
-            )
-
-        if wall_hit is not None:
-            t_w, hit_pos, tied_indices, nvx, nvy, (pnx, pny) = wall_hit
-            path_points.append(hit_pos)
-            if rem_bounces <= 0:
-                return BulletStepResult(
-                    x=hit_pos[0],
-                    y=hit_pos[1],
-                    vx=cvx,
-                    vy=cvy,
-                    bounces_left=0,
-                    bounces_this_step=bounces_this_step,
-                    hit_target_id=None,
-                    hit_pos=hit_pos,
-                    destroyed_by_bounce_limit=True,
-                    path_points=tuple(path_points),
-                )
-            rem_bounces -= 1
-            bounces_this_step += 1
-            cvx, cvy = nvx, nvy
-            cx = hit_pos[0] + pnx * RAY_NUDGE
-            cy = hit_pos[1] + pny * RAY_NUDGE
-            last_hit_walls = tied_indices
-            rem_dt *= max(0.0, 1.0 - t_w)
-        else:
-            cx += dx
-            cy += dy
-            path_points.append((cx, cy))
-            rem_dt = 0.0
-            break
-
-    return BulletStepResult(
-        x=cx,
-        y=cy,
-        vx=cvx,
-        vy=cvy,
-        bounces_left=rem_bounces,
-        bounces_this_step=bounces_this_step,
-        hit_target_id=None,
-        hit_pos=None,
-        destroyed_by_bounce_limit=False,
-        path_points=tuple(path_points),
-    )
-
-
-def trace_muzzle_spawn(
-    tank_x: float,
-    tank_y: float,
-    angle: float,
-    barrel_length: float,
-    bullet_speed: float,
-    max_bounces: int,
-    walls: Sequence[WallLike],
-    targets: Sequence[CircleTarget] = (),
-    bullet_radius: float = 4.0,
-    max_substeps: int = 8,
-) -> MuzzleSpawnResult:
-    cx, cy = float(tank_x), float(tank_y)
-    ux, uy = math.cos(angle), math.sin(angle)
-    rem_dist = max(0.0, float(barrel_length))
-    bounce_count = 0
-    rem_bounces = int(max_bounces)
-    last_hit_walls: set[int] = set()
-
-    for _ in range(max(1, max_substeps)):
-        if rem_dist <= EPS:
-            break
-        dx = ux * rem_dist
-        dy = uy * rem_dist
-
-        wall_hit = _find_earliest_wall_hits(
-            cx, cy, dx, dy, ux, uy, walls, last_hit_walls
-        )
-        t_wall = wall_hit[0] if wall_hit is not None else None
-
-        target_hit = _find_earliest_target_hit(
-            cx,
-            cy,
-            dx,
-            dy,
-            targets,
-            walls,
-            extra_radius=bullet_radius,
-            bounces_so_far=bounce_count,
-            elapsed_in_step=0.0,
-            target_filter=None,
-        )
-
-        wall_limit = t_wall if t_wall is not None else 1.0
-        if target_hit is not None and target_hit[0] <= wall_limit:
-            _, hit_id, hit_pos = target_hit
-            return MuzzleSpawnResult(
-                x=hit_pos[0],
-                y=hit_pos[1],
-                vx=ux * bullet_speed,
-                vy=uy * bullet_speed,
-                bounces_left=rem_bounces,
-                bounce_count=bounce_count,
-                hit_target_id=hit_id,
-                hit_pos=hit_pos,
-                destroyed=False,
-            )
-
-        if wall_hit is not None:
-            t_w, hit_pos, tied_indices, nux, nuy, (pnx, pny) = wall_hit
-            if rem_bounces <= 0:
-                return MuzzleSpawnResult(
-                    x=hit_pos[0],
-                    y=hit_pos[1],
-                    vx=ux * bullet_speed,
-                    vy=uy * bullet_speed,
-                    bounces_left=0,
-                    bounce_count=bounce_count,
-                    hit_target_id=None,
-                    hit_pos=hit_pos,
-                    destroyed=True,
-                )
-            rem_bounces -= 1
-            bounce_count += 1
-            u_len = math.hypot(nux, nuy)
-            if u_len > EPS:
-                ux, uy = nux / u_len, nuy / u_len
-            cx = hit_pos[0] + pnx * RAY_NUDGE
-            cy = hit_pos[1] + pny * RAY_NUDGE
-            last_hit_walls = tied_indices
-            rem_dist *= max(0.0, 1.0 - t_w)
-        else:
-            cx += dx
-            cy += dy
-            rem_dist = 0.0
-            break
-
-    return MuzzleSpawnResult(
-        x=cx,
-        y=cy,
-        vx=ux * bullet_speed,
-        vy=uy * bullet_speed,
-        bounces_left=rem_bounces,
-        bounce_count=bounce_count,
-        hit_target_id=None,
-        hit_pos=None,
-        destroyed=False,
-    )
-
-
-def trace_laser_beam(
-    origin_x: float,
-    origin_y: float,
-    angle: float,
-    walls: Sequence[WallLike],
-    targets: Sequence[CircleTarget] = (),
-    max_length: float = 1200.0,
-    max_bounces: int = 5,
-    max_substeps_extra: int = 0,
-) -> LaserTraceResult:
-    ox, oy = float(origin_x), float(origin_y)
-    ux, uy = math.cos(angle), math.sin(angle)
-    rem_len = max(0.0, float(max_length))
-    traveled = 0.0
-    bounces_used = 0
-    points: list[tuple[float, float]] = [(ox, oy)]
-    all_hits: list[LaserTargetHit] = []
-    last_hit_walls: set[int] = set()
-
-    total_segments = max(1, int(max_bounces) + 1 + max(0, int(max_substeps_extra)))
-    for seg_idx in range(total_segments):
-        if rem_len <= EPS:
-            break
-        dx = ux * rem_len
-        dy = uy * rem_len
-
-        wall_hit = _find_earliest_wall_hits(
-            ox, oy, dx, dy, ux, uy, walls, last_hit_walls
-        )
-        t_wall = wall_hit[0] if wall_hit is not None else None
-        seg_t_end = t_wall if t_wall is not None else 1.0
-        seg_len = seg_t_end * rem_len
-        if wall_hit is not None:
-            end_x, end_y = wall_hit[1]
-        else:
-            end_x, end_y = ox + dx, oy + dy
-
-        seg_hits: list[LaserTargetHit] = []
-        for target in targets:
-            t_hit = segment_circle_intersection(ox, oy, dx, dy, target.x, target.y, target.radius)
-            max_target_t = (seg_t_end - EPS) if t_wall is not None else (1.0 + EPS)
-            if t_hit is not None and t_hit <= max_target_t:
-                hx = ox + t_hit * dx
-                hy = oy + t_hit * dy
-                if _segment_blocked_by_wall(hx, hy, target.x, target.y, walls):
-                    continue
-                seg_hits.append(
-                    LaserTargetHit(
-                        target_id=target.target_id,
-                        segment_index=seg_idx,
-                        x=hx,
-                        y=hy,
-                        distance_along_beam=traveled + t_hit * rem_len,
-                    )
-                )
-
-        seg_hits.sort(key=lambda h: (h.distance_along_beam, h.target_id))
-        all_hits.extend(seg_hits)
-
-        points.append((end_x, end_y))
-        traveled += seg_len
-        rem_len = max(0.0, rem_len - seg_len)
-
-        if wall_hit is None or bounces_used >= max_bounces or rem_len <= EPS:
-            break
-
-        _, _, tied_indices, nux, nuy, (pnx, pny) = wall_hit
-        u_len = math.hypot(nux, nuy)
-        if u_len > EPS:
-            ux, uy = nux / u_len, nuy / u_len
-        ox = end_x + pnx * RAY_NUDGE
-        oy = end_y + pny * RAY_NUDGE
-        last_hit_walls = tied_indices
-        bounces_used += 1
-
-    return LaserTraceResult(
-        points=tuple(points),
-        hits=tuple(all_hits),
-        total_length=traveled,
-        bounces_used=bounces_used,
-    )
+# ------------------------------------------------------------------------------
+# 1. 数值常量
+# ------------------------------------------------------------------------------
+#   EPS       = 1e-9  通用浮点容差
+#   U_EPS     = 1e-9  线段参数 u 边界容差
+#   T_TIE_EPS = 1e-6  多墙面同时碰撞的平局判定容差
+#   RAY_NUDGE = 1e-4  反射后沿法线微移距离 (px)，防止重复命中同一墙面
+from tank_arena_sdk.physics import (
+    EPS,
+    RAY_NUDGE,
+    T_TIE_EPS,
+    U_EPS,
+)
+
+# ------------------------------------------------------------------------------
+# 2. 数据结构与类型定义（均为不可变 frozen dataclass / 原生类型）
+# ------------------------------------------------------------------------------
+#   WallLike          : 协议，任意含 (x1, y1, x2, y2) 浮点属性的墙体对象（如 obs.walls 元素）
+#   CompiledWalls     : 预编译后的原生高速墙体缓存对象，支持 len(cw)
+#   WallsInput        : Sequence[WallLike] | CompiledWalls
+#
+#   CircleTarget(target_id: str, x: float, y: float, radius: float)
+#       用于传入子弹/激光命中检测目标，或坦克间不推动碰撞的静态障碍列表 obstacles
+#
+#   BulletStepResult:
+#       x, y: float                              步进结束（或命中/销毁点）坐标
+#       vx, vy: float                            步进结束时的速度向量 (px/s)
+#       bounces_left: int                        剩余可反弹次数
+#       bounces_this_step: int                   本步内实际发生的反弹次数
+#       hit_target_id: str | None                命中的目标 ID（未命中为 None）
+#       hit_pos: tuple[float, float] | None      命中或销毁位置坐标
+#       destroyed_by_bounce_limit: bool          是否因反弹次数耗尽撞墙销毁
+#       path_points: tuple[tuple[float, float], ...]  本步轨迹折点序列（含起点、反弹点、终点）
+#
+#   MuzzleSpawnResult:
+#       x, y: float                              子弹实际出膛（或贴墙反射/瞬发命中）坐标
+#       vx, vy: float                            出膛后的速度向量 (px/s)
+#       bounces_left: int                        出膛后剩余可反弹次数
+#       bounce_count: int                        炮管内贴墙反弹次数
+#       hit_target_id: str | None                炮管贴脸瞬发命中的目标 ID
+#       hit_pos: tuple[float, float] | None      命中或销毁位置坐标
+#       destroyed: bool                          是否在出膛阶段即销毁
+#
+#   LaserTargetHit:
+#       target_id: str                           被激光穿透命中的目标 ID
+#       segment_index: int                       命中所在折射段编号（0 为未反弹直段，>=1 为反弹段）
+#       x, y: float                              命中点坐标
+#       distance_along_beam: float               沿激光束累计传播距离 (px)
+#
+#   LaserTraceResult:
+#       points: tuple[tuple[float, float], ...]  激光折反射路径全部折点
+#       hits: tuple[LaserTargetHit, ...]         按传播距离升序排列的全部穿透命中列表
+#       total_length: float                      激光实际总长度 (px)
+#       bounces_used: int                        激光实际折反射次数
+from tank_arena_sdk.physics import (
+    BulletStepResult,
+    CircleTarget,
+    CompiledWalls,
+    LaserTargetHit,
+    LaserTraceResult,
+    MuzzleSpawnResult,
+    WallLike,
+    WallsInput,
+)
+
+# ------------------------------------------------------------------------------
+# 3. 核心物理步进、弹道 CCD 与激光追踪
+# ------------------------------------------------------------------------------
+#   compile_walls(walls: WallsInput) -> CompiledWalls
+#       将自定义墙体序列预编译为原生缓存（传 obs.walls 时已自动缓存，无需重复调用）。
+#
+#   advance_tank_speed(
+#       current_speed, move, forward_speed=150.0, backward_speed=100.0,
+#       acceleration=900.0, deceleration=1100.0, dt=1/60
+#   ) -> float
+#       计算带加减速惯性的坦克下一帧有符号线速度 (px/s)。
+#
+#   resolve_circle_walls(
+#       x, y, prev_x, prev_y, radius, walls, arena_width, arena_height,
+#       passes=3, obstacles=()
+#   ) -> tuple[float, float]
+#       圆-墙体与圆-静态障碍坦克碰撞松弛求解（含窄缝防穿模回退）；resolve_circle_obstacles 为其别名。
+#
+#   step_tank_kinematics_inertial(
+#       x, y, angle, current_speed, move, turn, walls, arena_width, arena_height, dt,
+#       tank_radius=14.0, forward_speed=150.0, backward_speed=100.0,
+#       acceleration=900.0, deceleration=1100.0, turn_speed=3.4,
+#       relaxation_passes=3, obstacles=()
+#   ) -> tuple[float, float, float, float]
+#       1:1 模拟带惯性的坦克单步移动、转向、贴墙滑动与坦克间刚体碰撞，返回 (nx, ny, new_angle, actual_speed)。
+#
+#   step_tank_kinematics(
+#       x, y, angle, move, turn, walls, arena_width, arena_height, dt,
+#       tank_radius=14.0, forward_speed=150.0, backward_speed=100.0,
+#       turn_speed=3.4, relaxation_passes=3, obstacles=()
+#   ) -> tuple[float, float, float]
+#       无惯性简化版坦克单步运动模拟，返回 (nx, ny, new_angle)。
+#
+#   trace_muzzle_spawn(
+#       tank_x, tank_y, angle, barrel_length, bullet_speed, max_bounces, walls,
+#       targets=(), bullet_radius=4.0, max_substeps=8
+#   ) -> MuzzleSpawnResult
+#       1:1 模拟开火时沿炮管长度的出膛 CCD、贴墙反射与近身瞬发命中。
+#       注意：FINAL SHOWDOWN 阶段需自行将 bullet_speed 乘以 1.5 倍率。
+#
+#   step_bullet_ccd(
+#       x, y, vx, vy, bounces_left, walls, dt,
+#       targets=(), bullet_radius=4.0, max_substeps=8, target_filter=None
+#   ) -> BulletStepResult
+#       1:1 模拟子弹在 dt 内的连续碰撞检测、多段镜面反射（含 T 字墙角遮挡过滤）与目标命中。
+#       target_filter 若提供，签名为 (target_id: str, bounces_so_far: int, elapsed_in_step: float) -> bool。
+#
+#   trace_laser_beam(
+#       origin_x, origin_y, angle, walls,
+#       targets=(), max_length=1200.0, max_bounces=5, max_substeps_extra=0
+#   ) -> LaserTraceResult
+#       1:1 模拟零宽度折反射穿透激光束路径与全部命中目标。
+from tank_arena_sdk.physics import (
+    advance_tank_speed,
+    compile_walls,
+    resolve_circle_obstacles,
+    resolve_circle_walls,
+    step_bullet_ccd,
+    step_tank_kinematics,
+    step_tank_kinematics_inertial,
+    trace_laser_beam,
+    trace_muzzle_spawn,
+)
+
+# ------------------------------------------------------------------------------
+# 4. 命中/自伤/拾取/网格规则判定
+# ------------------------------------------------------------------------------
+#   can_bullet_hit_target(
+#       target_id, owner_id, bounces_made, age,
+#       self_damage_enabled=True, self_damage_grace=0.15
+#   ) -> bool
+#       判断子弹是否允许命中指定目标（含反弹或超过自伤保护期后伤及自身的规则）。
+#
+#   can_laser_hit_target(
+#       target_id, shooter_id, segment_index, self_damage_enabled=True
+#   ) -> bool
+#       判断激光第 segment_index 段是否允许命中目标（第 0 段永不自伤，反弹段可自伤）。
+#
+#   is_within_pickup_radius(tank_x, tank_y, pickup_x, pickup_y, pickup_radius=24.0) -> bool
+#       判断坦克圆心与地面道具距离是否满足拾取条件。
+#
+#   world_to_cell(x, y, cols, rows, cell_size) -> tuple[int, int]
+#       世界像素坐标 (x, y) 映射为合法迷宫格坐标 (col, row)。
+#
+#   cell_center(col, row, cell_size) -> tuple[float, float]
+#       迷宫格 (col, row) 的中心世界像素坐标 (cx, cy)。
+from tank_arena_sdk.physics import (
+    can_bullet_hit_target,
+    can_laser_hit_target,
+    cell_center,
+    is_within_pickup_radius,
+    world_to_cell,
+)
+
+# ------------------------------------------------------------------------------
+# 5. 基础 2D 几何求交原语
+# ------------------------------------------------------------------------------
+#   segment_hits_any_wall(x1, y1, x2, y2, walls, eps=1e-4) -> bool
+#       高速批量视线/遮挡判定：判断开线段 (x1, y1)->(x2, y2) 是否与 walls 中任意墙体相交。
+#
+#   closest_point_on_segment(px, py, x1, y1, x2, y2) -> tuple[float, float]
+#       返回点 (px, py) 到线段 (x1, y1)-(x2, y2) 的最近点坐标。
+#
+#   segment_intersection(ax, ay, dx, dy, x1, y1, x2, y2, t_min=0.0) -> tuple[float, float] | None
+#       求线段 (a -> a+d) 与墙段 (x1,y1)-(x2,y2) 的参数交点 (t, u)，不相交返回 None。
+#
+#   segment_circle_intersection(ax, ay, dx, dy, cx, cy, radius) -> float | None
+#       求线段 (a -> a+d) 与圆 (cx, cy, radius) 的最早交点参数 t in [0, 1]，不相交返回 None。
+from tank_arena_sdk.physics import (
+    closest_point_on_segment,
+    segment_circle_intersection,
+    segment_hits_any_wall,
+    segment_intersection,
+)
+
+__all__ = [
+    "EPS",
+    "RAY_NUDGE",
+    "T_TIE_EPS",
+    "U_EPS",
+    "BulletStepResult",
+    "CircleTarget",
+    "CompiledWalls",
+    "LaserTargetHit",
+    "LaserTraceResult",
+    "MuzzleSpawnResult",
+    "WallLike",
+    "WallsInput",
+    "advance_tank_speed",
+    "can_bullet_hit_target",
+    "can_laser_hit_target",
+    "cell_center",
+    "closest_point_on_segment",
+    "compile_walls",
+    "is_within_pickup_radius",
+    "resolve_circle_obstacles",
+    "resolve_circle_walls",
+    "segment_circle_intersection",
+    "segment_hits_any_wall",
+    "segment_intersection",
+    "step_bullet_ccd",
+    "step_tank_kinematics",
+    "step_tank_kinematics_inertial",
+    "trace_laser_beam",
+    "trace_muzzle_spawn",
+    "world_to_cell",
+]

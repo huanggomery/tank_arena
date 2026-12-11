@@ -172,7 +172,7 @@ class MasterBot(BaseBot):
 
         if has_ordinance and non_invuln:
             if laser_ready:
-                local_w = self.nav.local_walls(me.x, me.y, cs * 2.0)
+                local_w = self.nav.compiled_walls
                 safe_charge = (my_cell not in hazard) and self.predictor.is_stationary_safe(
                     me.x,
                     me.y,

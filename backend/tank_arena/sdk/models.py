@@ -129,7 +129,7 @@ class Observation(BaseModel):
     tanks: list[TankView]
     bullets: list[BulletView]
     powerups: list[PowerUpView]
-    walls: list[WallView]
+    walls: tuple[WallView, ...]
     hazard_cells: list[tuple[int, int]]
     warning_cells: list[tuple[int, int]]
     safe_center: tuple[int, int]

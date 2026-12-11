@@ -129,10 +129,12 @@ from game_params import DEFAULT_PARAMS, GameParams
    - 道具拾取（`is_within_pickup_radius`）：存活坦克圆心与道具中心欧氏距离 `<= pickup_radius`（默认 `24 px`）即拾取。
 
 ### 3.4 `arena_physics.py` 1:1 引擎函数速查
-`arena_physics.py` 仅提供与物理引擎 1:1 对齐的底层函数（不含寻路、瞄准或决策逻辑），所有墙体参数均可直接传入 `obs.walls`：
+`arena_physics.py`（底层由平台原生 C++ 物理内核驱动）仅暴露与物理引擎 1:1 对齐的底层判定接口（不含寻路、瞄准或决策逻辑），所有墙体参数均可直接传入 `obs.walls`，或先调用 `compile_walls(obs.walls)` 预编译后复用以获得极致查询性能：
 
 | 函数 | 用途 |
 |---|---|
+| `compile_walls(walls) -> CompiledWalls` | 将 `obs.walls` 预编译为原生高速墙体缓存（推荐每小局以及进入 `final_showdown` 时构建一次并复用） |
+| `segment_hits_any_wall(x1, y1, x2, y2, walls, eps=1e-4) -> bool` | 高速批量视线/遮挡判定：判断开线段 `(x1,y1)->(x2,y2)` 是否与任意墙体相交 |
 | `step_tank_kinematics_inertial(x, y, angle, current_speed, move, turn, walls, arena_width, arena_height, dt, ..., obstacles=())` | 精确模拟坦克带线速度惯性的单步转向、移动、贴墙滑动与坦克间不推动碰撞 |
 | `step_tank_kinematics(x, y, angle, move, turn, walls, arena_width, arena_height, dt, ..., obstacles=())` | 精确模拟无惯性坦克单步转向、移动与贴墙滑动 |
 | `resolve_circle_walls(x, y, prev_x, prev_y, radius, walls, arena_width, arena_height, passes=3, obstacles=())` | 底层圆-墙体与圆-静态障碍坦克碰撞松弛求解（含夹角防穿模） |

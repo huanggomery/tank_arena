@@ -113,7 +113,7 @@ class NoviceBot(BaseBot):
                         self.params.barrel_length,
                         self.params.bullet_speed,
                         self.params.bullet_max_bounces,
-                        self.nav.walls,
+                        self.nav.compiled_walls,
                         targets=(),
                         bullet_radius=self.params.bullet_radius,
                     )

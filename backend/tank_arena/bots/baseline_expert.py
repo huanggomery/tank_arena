@@ -78,7 +78,7 @@ class ExpertBot(BaseBot):
 
         if non_invuln and (can_fire_now(obs) or laser_ready):
             if laser_ready:
-                local_w = self.nav.local_walls(me.x, me.y, cs * 1.5)
+                local_w = self.nav.compiled_walls
                 safe_to_charge = (not in_danger) and self.predictor.is_stationary_safe(
                     me.x,
                     me.y,

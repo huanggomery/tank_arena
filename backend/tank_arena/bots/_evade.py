@@ -126,7 +126,7 @@ class ThreatPredictor:
         me = obs.self_tank
         tick = obs.match.tick
         dt = params.dt
-        walls = nav.walls
+        walls = nav.compiled_walls
         live_ids: set[str] = set()
         active_segs: list[PredictedBulletSeg] = []
         hit_r = params.bullet_hit_radius
@@ -142,7 +142,7 @@ class ThreatPredictor:
                 min_ttc=999.0,
             )
 
-        local_w = nav.local_walls(me.x, me.y, params.cell_size * 2.2)
+        local_w = walls
 
         for b in obs.bullets:
             live_ids.add(b.id)
@@ -379,17 +379,46 @@ def evaluate_evasion_actions(
     total_rollout_t = rollout_steps * step_dt
     hit_r = params.bullet_hit_radius
     safe_r = hit_r + 12.0
+    warn_r = safe_r + 18.0
+    tail_warn_r = safe_r + 16.0
 
-    local_w = nav.local_walls(
-        me.x,
-        me.y,
-        params.forward_speed * total_rollout_t + params.tank_radius + 45.0,
-    )
+    local_w = nav.compiled_walls
     obstacles = tuple(
         CircleTarget(t.id, t.x, t.y, params.tank_radius)
         for t in obs.tanks
         if t.alive and t.id != me.id and math.hypot(t.x - me.x, t.y - me.y) < params.cell_size * 2.0
     )
+
+    # Pre-filter bullet segments against max possible tank rollout AABB and unpack into flat tuples
+    max_reach = params.forward_speed * total_rollout_t + warn_r + 4.0
+    box_min_x = me.x - max_reach
+    box_max_x = me.x + max_reach
+    box_min_y = me.y - max_reach
+    box_max_y = me.y + max_reach
+
+    rollout_segs: list[tuple[float, float, float, float, float, float, float]] = []
+    tail_segs: list[tuple[float, float, float, float, float, float]] = []
+    for seg in threat.bullet_segs:
+        sx1, sy1, sx2, sy2 = seg.x1, seg.y1, seg.x2, seg.y2
+        s_min_x = sx1 if sx1 < sx2 else sx2
+        s_max_x = sx2 if sx1 < sx2 else sx1
+        s_min_y = sy1 if sy1 < sy2 else sy2
+        s_max_y = sy2 if sy1 < sy2 else sy1
+        if s_max_x < box_min_x or s_min_x > box_max_x or s_max_y < box_min_y or s_min_y > box_max_y:
+            continue
+        ts = seg.t_start
+        te = seg.t_end
+        if ts < total_rollout_t and te > 0.0:
+            inv_span = 1.0 / max(1e-6, te - ts)
+            rollout_segs.append((ts, te, inv_span, sx1, sy1, sx2 - sx1, sy2 - sy1))
+        if te > total_rollout_t:
+            tx1, ty1, tts = sx1, sy1, ts
+            if tts < total_rollout_t:
+                frac = (total_rollout_t - tts) / max(1e-6, te - tts)
+                tx1 = tx1 + (sx2 - tx1) * frac
+                ty1 = ty1 + (sy2 - ty1) * frac
+                tts = total_rollout_t
+            tail_segs.append((tx1, ty1, sx2, sy2, tts, te - tts))
 
     hz = hazard_cells or set()
     wn = warning_cells or set()
@@ -398,6 +427,8 @@ def evaluate_evasion_actions(
 
     best_action = (0, 0)
     best_score = -1e18
+    inv_step_dt = 1.0 / step_dt
+    inv_safe_band = 1.0 / max(1.0, safe_r - hit_r)
 
     for move in (-1, 0, 1):
         for turn in (-1, 0, 1):
@@ -428,33 +459,34 @@ def evaluate_evasion_actions(
                     obstacles=obstacles,
                 )
                 t_next = t_cur + step_dt
+                dp_x = nx - x
+                dp_y = ny - y
 
-                # Evaluate continuous relative motion against predicted bullets
-                for seg in threat.bullet_segs:
-                    if seg.t_end <= t_cur or seg.t_start >= t_next:
+                # Evaluate continuous relative motion against pre-filtered predicted bullets
+                for ts, te, inv_span, sx1, sy1, sdx, sdy in rollout_segs:
+                    if te <= t_cur or ts >= t_next:
                         continue
-                    a = t_cur if t_cur > seg.t_start else seg.t_start
-                    b = t_next if t_next < seg.t_end else seg.t_end
+                    a = t_cur if t_cur > ts else ts
+                    b = t_next if t_next < te else te
                     if b <= a + 1e-6:
                         continue
 
-                    f_p0 = (a - t_cur) / step_dt
-                    f_p1 = (b - t_cur) / step_dt
-                    px0 = x + (nx - x) * f_p0
-                    py0 = y + (ny - y) * f_p0
-                    px1 = x + (nx - x) * f_p1
-                    py1 = y + (ny - y) * f_p1
+                    f_p0 = (a - t_cur) * inv_step_dt
+                    f_p1 = (b - t_cur) * inv_step_dt
+                    px0 = x + dp_x * f_p0
+                    py0 = y + dp_y * f_p0
+                    px1 = x + dp_x * f_p1
+                    py1 = y + dp_y * f_p1
 
-                    seg_span = max(1e-6, seg.t_end - seg.t_start)
-                    f_b0 = (a - seg.t_start) / seg_span
-                    f_b1 = (b - seg.t_start) / seg_span
-                    bx0 = seg.x1 + (seg.x2 - seg.x1) * f_b0
-                    by0 = seg.y1 + (seg.y2 - seg.y1) * f_b0
-                    bx1 = seg.x1 + (seg.x2 - seg.x1) * f_b1
-                    by1 = seg.y1 + (seg.y2 - seg.y1) * f_b1
+                    f_b0 = (a - ts) * inv_span
+                    f_b1 = (b - ts) * inv_span
+                    bx0 = sx1 + sdx * f_b0
+                    by0 = sy1 + sdy * f_b0
+                    bx1 = sx1 + sdx * f_b1
+                    by1 = sy1 + sdy * f_b1
 
                     d_min, s_star = _rel_segment_min_dist(px0, py0, px1, py1, bx0, by0, bx1, by1)
-                    if d_min < safe_r + 18.0:
+                    if d_min < warn_r:
                         tpx = px0 + (px1 - px0) * s_star
                         tpy = py0 + (py1 - py0) * s_star
                         tbx = bx0 + (bx1 - bx0) * s_star
@@ -465,10 +497,10 @@ def evaluate_evasion_actions(
                             if d_min <= hit_r + 3.0:
                                 hit_penalty += 2600.0 * urgency
                             elif d_min <= safe_r:
-                                ratio = (safe_r - d_min) / max(1.0, safe_r - hit_r)
+                                ratio = (safe_r - d_min) * inv_safe_band
                                 hit_penalty += 420.0 * ratio * urgency
                             else:
-                                ratio = (safe_r + 18.0 - d_min) / 18.0
+                                ratio = (warn_r - d_min) / 18.0
                                 hit_penalty += 45.0 * ratio * urgency
 
                 # Evaluate enemy charging laser if it fires during this step
@@ -488,28 +520,19 @@ def evaluate_evasion_actions(
                 t_cur = t_next
 
             # Post-rollout tail check: penalize stopping in the future path of bullets (t > total_rollout_t)
-            for seg in threat.bullet_segs:
-                if seg.t_end <= total_rollout_t:
-                    continue
-                sx1, sy1, sx2, sy2 = seg.x1, seg.y1, seg.x2, seg.y2
-                ts = seg.t_start
-                if ts < total_rollout_t:
-                    frac = (total_rollout_t - ts) / max(1e-6, seg.t_end - ts)
-                    sx1 = sx1 + (sx2 - sx1) * frac
-                    sy1 = sy1 + (sy2 - sy1) * frac
-                    ts = total_rollout_t
+            for sx1, sy1, sx2, sy2, tts, tspan in tail_segs:
                 cx, cy, t_p = _closest_point_and_t(x, y, sx1, sy1, sx2, sy2)
                 d_tail = math.hypot(x - cx, y - cy)
-                if d_tail < safe_r + 16.0:
+                if d_tail < tail_warn_r:
                     if not segment_hits_any_wall(x, y, cx, cy, local_w):
-                        t_hit = ts + t_p * (seg.t_end - ts)
+                        t_hit = tts + t_p * tspan
                         urgency = 1.0 / (0.25 + t_hit)
                         if d_tail <= hit_r + 4.0:
                             hit_penalty += 1100.0 * urgency
                         elif d_tail <= safe_r:
                             hit_penalty += 220.0 * ((safe_r - d_tail) / 12.0) * urgency
                         else:
-                            hit_penalty += 30.0 * ((safe_r + 16.0 - d_tail) / 16.0) * urgency
+                            hit_penalty += 30.0 * ((tail_warn_r - d_tail) / 16.0) * urgency
 
             for lt in threat.laser_threats:
                 if lt.t_fire > total_rollout_t:

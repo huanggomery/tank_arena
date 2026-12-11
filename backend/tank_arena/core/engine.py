@@ -9,7 +9,9 @@ import numpy as np
 from tank_arena.core.config import MatchConfig, ParticipantConfig
 from tank_arena.core.geometry import (
     CircleTarget,
+    CompiledWalls,
     can_bullet_hit_target,
+    compile_walls,
     is_within_pickup_radius,
     step_bullet_ccd,
     step_tank_kinematics_inertial,
@@ -87,8 +89,10 @@ class SimulationEngine:
         )
         self._step_events: list[GameEvent] = []
         self._laser_flashes: list[_LaserFlash] = []
-        self._cached_wall_views: list[WallView] | None = None
+        self._cached_wall_views: tuple[WallView, ...] | None = None
         self._cached_walls_sig: tuple[int, bool, int, int] | None = None
+        self._compiled_walls: CompiledWalls | None = None
+        self._compiled_walls_sig: tuple[int, bool, int, int] | None = None
         self.reset(seed=self.seed)
 
     def reset(self, seed: int | None = None) -> dict[str, Any]:
@@ -184,6 +188,8 @@ class SimulationEngine:
         self._laser_flashes = []
         self._cached_wall_views = None
         self._cached_walls_sig = None
+        self._compiled_walls = None
+        self._compiled_walls_sig = None
 
         # Spawn all tanks on well-separated random cells (farthest-point sampling)
         chosen_cells = self._select_well_separated_spawns(len(self.world.tanks))
@@ -368,7 +374,7 @@ class SimulationEngine:
             barrel_length=phys.barrel_length,
             bullet_speed=bullet_speed,
             max_bounces=phys.bullet_max_bounces,
-            walls=self.world.walls,
+            walls=self.get_compiled_walls(),
             targets=targets,
             bullet_radius=phys.bullet_radius,
             max_substeps=phys.ccd_max_substeps,
@@ -600,7 +606,7 @@ class SimulationEngine:
                 vx=bullet.vx,
                 vy=bullet.vy,
                 bounces_left=bullet.bounces_left,
-                walls=self.world.walls,
+                walls=self.get_compiled_walls(),
                 dt=dt,
                 targets=alive_targets,
                 bullet_radius=phys.bullet_radius,
@@ -756,7 +762,7 @@ class SimulationEngine:
                     current_speed=tank.speed,
                     move=act.move,
                     turn=act.turn,
-                    walls=self.world.walls,
+                    walls=self.get_compiled_walls(),
                     arena_width=arena_w,
                     arena_height=arena_h,
                     dt=dt,
@@ -830,11 +836,11 @@ class SimulationEngine:
             state_snapshot=snapshot,
         )
 
-    def get_walls_view(self) -> list[WallView]:
+    def get_walls_view(self) -> tuple[WallView, ...]:
         sig = self.get_walls_signature()
         if self._cached_wall_views is None or self._cached_walls_sig != sig:
-            self._cached_wall_views = [
-                WallView(
+            self._cached_wall_views = tuple(
+                WallView.model_construct(
                     x1=w.x1,
                     y1=w.y1,
                     x2=w.x2,
@@ -842,9 +848,16 @@ class SimulationEngine:
                     wall_type=w.wall_type,
                 )
                 for w in self.world.walls
-            ]
+            )
             self._cached_walls_sig = sig
-        return list(self._cached_wall_views)
+        return self._cached_wall_views
+
+    def get_compiled_walls(self) -> CompiledWalls:
+        sig = self.get_walls_signature()
+        if self._compiled_walls is None or self._compiled_walls_sig != sig:
+            self._compiled_walls = compile_walls(self.world.walls)
+            self._compiled_walls_sig = sig
+        return self._compiled_walls
 
     def get_walls_signature(self) -> tuple[int, bool, int, int]:
         return (
@@ -857,7 +870,7 @@ class SimulationEngine:
     def get_observation(self, tank_id: str, *, include_walls: bool = True) -> Observation:
         tank = self.world.tanks[tank_id]
         self_weapon = (
-            ActiveWeaponView(
+            ActiveWeaponView.model_construct(
                 id=tank.active_weapon.id,
                 remaining_time=round(tank.active_weapon.remaining_time, 4),
                 charges=tank.active_weapon.charges,
@@ -868,11 +881,11 @@ class SimulationEngine:
             else None
         )
         self_buffs = [
-            BuffView(id=b.id, stacks=b.stacks, remaining_time=round(b.remaining_time, 4))
+            BuffView.model_construct(id=b.id, stacks=b.stacks, remaining_time=round(b.remaining_time, 4))
             for b in tank.buffs
         ]
         self_held = (
-            HeldItemView(
+            HeldItemView.model_construct(
                 id=tank.held_item.id,
                 remaining_time=round(tank.held_item.remaining_time, 4),
                 max_duration=round(tank.held_item.max_duration, 4),
@@ -880,7 +893,7 @@ class SimulationEngine:
             if tank.held_item is not None
             else None
         )
-        self_view = SelfTankView(
+        self_view = SelfTankView.model_construct(
             id=tank.id,
             team_id=tank.team_id,
             x=tank.x,
@@ -905,7 +918,7 @@ class SimulationEngine:
             if t.id == tank_id:
                 continue
             other_tanks.append(
-                TankView(
+                TankView.model_construct(
                     id=t.id,
                     team_id=t.team_id,
                     x=t.x,
@@ -917,7 +930,7 @@ class SimulationEngine:
                     alive=t.alive,
                     invuln=t.invuln_timer > 0.0,
                     held_item=(
-                        HeldItemView(
+                        HeldItemView.model_construct(
                             id=t.held_item.id,
                             remaining_time=round(t.held_item.remaining_time, 4),
                             max_duration=round(t.held_item.max_duration, 4),
@@ -926,7 +939,7 @@ class SimulationEngine:
                         else None
                     ),
                     active_weapon=(
-                        ActiveWeaponView(
+                        ActiveWeaponView.model_construct(
                             id=t.active_weapon.id,
                             remaining_time=round(t.active_weapon.remaining_time, 4),
                             charges=t.active_weapon.charges,
@@ -937,17 +950,17 @@ class SimulationEngine:
                         else None
                     ),
                     buffs=[
-                        BuffView(id=b.id, stacks=b.stacks, remaining_time=round(b.remaining_time, 4))
+                        BuffView.model_construct(id=b.id, stacks=b.stacks, remaining_time=round(b.remaining_time, 4))
                         for b in t.buffs
                     ],
                 )
             )
 
-        raw_obs = Observation(
+        raw_obs = Observation.model_construct(
             self_tank=self_view,
             tanks=other_tanks,
             bullets=[
-                BulletView(
+                BulletView.model_construct(
                     id=b.id,
                     x=b.x,
                     y=b.y,
@@ -961,7 +974,7 @@ class SimulationEngine:
                 if b.alive
             ],
             powerups=[
-                PowerUpView(
+                PowerUpView.model_construct(
                     id=p.id,
                     item_type=p.item_type,
                     slot=p.slot,
@@ -970,12 +983,12 @@ class SimulationEngine:
                 )
                 for p in self.world.powerups
             ],
-            walls=self.get_walls_view() if include_walls else [],
+            walls=self.get_walls_view() if include_walls else (),
             hazard_cells=list(self.world.hazard_cells),
             warning_cells=list(self.world.warning_cells),
             safe_center=self.world.safe_center,
             final_showdown=self.world.final_showdown,
-            match=MatchView(
+            match=MatchView.model_construct(
                 mode_id=self.world.mode_id,
                 round_index=self.world.round_index,
                 total_rounds=self.world.total_rounds,
@@ -984,7 +997,7 @@ class SimulationEngine:
                 scores={tid: t.score for tid, t in self.world.tanks.items()},
                 tick=self.world.tick,
             ),
-            map_info=MapInfoView(
+            map_info=MapInfoView.model_construct(
                 cols=self.world.cols,
                 rows=self.world.rows,
                 cell_size=self.world.cell_size,

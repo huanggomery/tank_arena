@@ -6,36 +6,17 @@ import math
 from typing import Iterable, Sequence
 
 from tank_arena.sdk import Observation
-from tank_arena.sdk.physics import cell_center, segment_intersection, world_to_cell
+from tank_arena.sdk.physics import (
+    CompiledWalls,
+    cell_center,
+    compile_walls,
+    segment_hits_any_wall,
+    world_to_cell,
+)
 
 from ._params import FastWall, wrap_angle
 
 Cell = tuple[int, int]
-
-
-def segment_hits_any_wall(
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    walls: Sequence[FastWall],
-) -> bool:
-    """Return True if open segment (x1,y1)->(x2,y2) intersects any wall."""
-    dx = x2 - x1
-    dy = y2 - y1
-    min_x = x1 if x1 < x2 else x2
-    max_x = x2 if x1 < x2 else x1
-    min_y = y1 if y1 < y2 else y2
-    max_y = y2 if y1 < y2 else y1
-    for w in walls:
-        if w.max_x < min_x - 1e-4 or w.min_x > max_x + 1e-4:
-            continue
-        if w.max_y < min_y - 1e-4 or w.min_y > max_y + 1e-4:
-            continue
-        hit = segment_intersection(x1, y1, dx, dy, w.x1, w.y1, w.x2, w.y2)
-        if hit is not None and 1e-4 < hit[0] < 1.0 - 1e-4:
-            return True
-    return False
 
 
 class MazeNav:
@@ -48,15 +29,25 @@ class MazeNav:
         self.arena_width: float = 700.0
         self.arena_height: float = 500.0
         self.walls: tuple[FastWall, ...] = ()
+        self.compiled_walls: CompiledWalls = compile_walls(())
         self.walls_version: int = 0
         self._wall_sig: tuple[int, int, float, int] | None = None
         self.adj: dict[Cell, tuple[Cell, ...]] = {}
         self.degree: dict[Cell, int] = {}
+        self._unweighted_path_cache: dict[tuple[Cell, Cell], tuple[Cell, ...]] = {}
+        self._weighted_path_cache: dict[tuple[Cell, Cell], tuple[Cell, ...]] = {}
+        self._weighted_hz_sig: set[Cell] = set()
+        self._weighted_wn_sig: set[Cell] = set()
 
     def reset(self) -> None:
         self._wall_sig = None
         self.walls = ()
+        self.compiled_walls = compile_walls(())
         self.walls_version += 1
+        self._unweighted_path_cache.clear()
+        self._weighted_path_cache.clear()
+        self._weighted_hz_sig.clear()
+        self._weighted_wn_sig.clear()
 
     def sync(self, obs: Observation) -> None:
         mi = obs.map_info
@@ -70,7 +61,12 @@ class MazeNav:
         self.arena_width = self.cols * self.cell_size
         self.arena_height = self.rows * self.cell_size
         self.walls = tuple(FastWall(w.x1, w.y1, w.x2, w.y2) for w in obs.walls)
+        self.compiled_walls = compile_walls(self.walls)
         self.walls_version += 1
+        self._unweighted_path_cache.clear()
+        self._weighted_path_cache.clear()
+        self._weighted_hz_sig.clear()
+        self._weighted_wn_sig.clear()
         self._rebuild_graph()
 
     def _rebuild_graph(self) -> None:
@@ -78,18 +74,18 @@ class MazeNav:
             (c, r): [] for c in range(self.cols) for r in range(self.rows)
         }
         cs = self.cell_size
-        walls = self.walls
+        cwalls = self.compiled_walls
         for c in range(self.cols):
             for r in range(self.rows):
                 cx, cy = cell_center(c, r, cs)
                 if c + 1 < self.cols:
                     nx, ny = cell_center(c + 1, r, cs)
-                    if not segment_hits_any_wall(cx, cy, nx, ny, walls):
+                    if not segment_hits_any_wall(cx, cy, nx, ny, cwalls):
                         adj[(c, r)].append((c + 1, r))
                         adj[(c + 1, r)].append((c, r))
                 if r + 1 < self.rows:
                     nx, ny = cell_center(c, r + 1, cs)
-                    if not segment_hits_any_wall(cx, cy, nx, ny, walls):
+                    if not segment_hits_any_wall(cx, cy, nx, ny, cwalls):
                         adj[(c, r)].append((c, r + 1))
                         adj[(c, r + 1)].append((c, r))
         self.adj = {cell: tuple(nbs) for cell, nbs in adj.items()}
@@ -113,7 +109,7 @@ class MazeNav:
         )
 
     def has_los(self, x1: float, y1: float, x2: float, y2: float) -> bool:
-        return not segment_hits_any_wall(x1, y1, x2, y2, self.walls)
+        return not segment_hits_any_wall(x1, y1, x2, y2, self.compiled_walls)
 
     def has_clear_corridor(
         self,
@@ -129,13 +125,14 @@ class MazeNav:
         dist = math.hypot(dx, dy)
         if dist <= 1e-4:
             return True
-        if segment_hits_any_wall(x1, y1, x2, y2, self.walls):
+        cwalls = self.compiled_walls
+        if segment_hits_any_wall(x1, y1, x2, y2, cwalls):
             return False
         nx = -dy / dist * clearance
         ny = dx / dist * clearance
-        if segment_hits_any_wall(x1 + nx, y1 + ny, x2 + nx, y2 + ny, self.walls):
+        if segment_hits_any_wall(x1 + nx, y1 + ny, x2 + nx, y2 + ny, cwalls):
             return False
-        if segment_hits_any_wall(x1 - nx, y1 - ny, x2 - nx, y2 - ny, self.walls):
+        if segment_hits_any_wall(x1 - nx, y1 - ny, x2 - nx, y2 - ny, cwalls):
             return False
         return True
 
@@ -169,6 +166,10 @@ class MazeNav:
         if start == goal:
             return [start]
         if not hazard_cells and not warning_cells:
+            key = (start, goal)
+            cached = self._unweighted_path_cache.get(key)
+            if cached is not None:
+                return list(cached)
             parent: dict[Cell, Cell | None] = {start: None}
             q: deque[Cell] = deque([start])
             while q:
@@ -180,6 +181,7 @@ class MazeNav:
                         parent[nb] = cur
                         q.append(nb)
             if goal not in parent:
+                self._unweighted_path_cache[key] = (start,)
                 return [start]
             path: list[Cell] = []
             node: Cell | None = goal
@@ -187,10 +189,23 @@ class MazeNav:
                 path.append(node)
                 node = parent[node]
             path.reverse()
+            path_t = tuple(path)
+            for i in range(len(path_t) - 1):
+                sub_key = (path_t[i], goal)
+                if sub_key not in self._unweighted_path_cache:
+                    self._unweighted_path_cache[sub_key] = path_t[i:]
             return path
 
         hz = hazard_cells or set()
         wn = warning_cells or set()
+        if hz != self._weighted_hz_sig or wn != self._weighted_wn_sig:
+            self._weighted_path_cache.clear()
+            self._weighted_hz_sig = set(hz)
+            self._weighted_wn_sig = set(wn)
+        wkey = (start, goal)
+        wcached = self._weighted_path_cache.get(wkey)
+        if wcached is not None:
+            return list(wcached)
         costs: dict[Cell, float] = {start: 0.0}
         parent_w: dict[Cell, Cell | None] = {start: None}
         pq: list[tuple[float, Cell]] = [(0.0, start)]
@@ -213,6 +228,7 @@ class MazeNav:
                     heapq.heappush(pq, (nc, nb))
 
         if goal not in parent_w:
+            self._weighted_path_cache[wkey] = (start,)
             return [start]
         path_w: list[Cell] = []
         node_w: Cell | None = goal
@@ -220,6 +236,11 @@ class MazeNav:
             path_w.append(node_w)
             node_w = parent_w[node_w]
         path_w.reverse()
+        path_wt = tuple(path_w)
+        for i in range(len(path_wt) - 1):
+            sub_wkey = (path_wt[i], goal)
+            if sub_wkey not in self._weighted_path_cache:
+                self._weighted_path_cache[sub_wkey] = path_wt[i:]
         return path_w
 
     def find_nearest_safe_cell(

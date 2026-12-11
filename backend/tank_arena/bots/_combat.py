@@ -214,14 +214,12 @@ def solve_intercept_time(
 
 
 def reflect_point_across_wall(px: float, py: float, w: FastWall) -> tuple[float, float] | None:
-    wx = w.x2 - w.x1
-    wy = w.y2 - w.y1
-    len_sq = wx * wx + wy * wy
-    if len_sq <= 1e-9:
+    inv_len_sq = w.inv_len_sq
+    if inv_len_sq == 0.0:
         return None
-    dx = px - w.x1
-    dy = py - w.y1
-    proj = (dx * wx + dy * wy) / len_sq
+    wx = w.wx
+    wy = w.wy
+    proj = ((px - w.x1) * wx + (py - w.y1) * wy) * inv_len_sq
     fx = w.x1 + proj * wx
     fy = w.y1 + proj * wy
     return (2.0 * fx - px, 2.0 * fy - py)
@@ -402,7 +400,7 @@ def check_current_aim_bullet_hit(
 ) -> ShotSolution | None:
     """Fast check: if we pull the trigger at our CURRENT angle right now, do we hit an enemy safely?"""
     me = obs.self_tank
-    walls = nav.walls
+    walls = nav.compiled_walls
     valid_enemies = [e for e in enemies if not e.invuln]
     if not valid_enemies:
         return None
@@ -509,6 +507,7 @@ def solve_best_bullet_shot(
     """Find best direct lead shot or 1-2 bounce mirror bank shot across enemies."""
     me = obs.self_tank
     walls = nav.walls
+    cwalls = nav.compiled_walls
     valid_enemies = [e for e in enemies if not e.invuln]
     if not valid_enemies:
         return None
@@ -527,7 +526,7 @@ def solve_best_bullet_shot(
         px = max(params.tank_radius, min(nav.arena_width - params.tank_radius, enemy.x + tvx * t_lead))
         py = max(params.tank_radius, min(nav.arena_height - params.tank_radius, enemy.y + tvy * t_lead))
         # If lead point went through a wall from enemy, clamp back to current enemy position
-        if segment_hits_any_wall(enemy.x, enemy.y, px, py, walls):
+        if segment_hits_any_wall(enemy.x, enemy.y, px, py, cwalls):
             px, py = enemy.x, enemy.y
 
         ang = math.atan2(py - me.y, px - me.x)
@@ -538,7 +537,7 @@ def solve_best_bullet_shot(
             ang,
             me.id,
             target_c,
-            walls,
+            cwalls,
             params,
             max_flight_time=min(1.6, t_lead + 0.45),
             max_bounces_allowed=0,
@@ -604,7 +603,7 @@ def solve_best_bullet_shot(
             t_est = min(0.85, vdist / max(1.0, params.bullet_speed))
             lx = enemy.x + tvx * t_est * bounce_lead_scale
             ly = enemy.y + tvy * t_est * bounce_lead_scale
-            if segment_hits_any_wall(enemy.x, enemy.y, lx, ly, walls):
+            if segment_hits_any_wall(enemy.x, enemy.y, lx, ly, cwalls):
                 lx, ly = enemy.x, enemy.y
             ref_lead = reflect_point_across_wall(lx, ly, w)
             if ref_lead is not None:
@@ -618,7 +617,7 @@ def solve_best_bullet_shot(
                 ang,
                 me.id,
                 target_c,
-                walls,
+                cwalls,
                 params,
                 max_flight_time=min(1.6, vdist / max(1.0, params.bullet_speed) + 0.3),
                 max_bounces_allowed=1,
@@ -683,7 +682,7 @@ def solve_best_bullet_shot(
                         ang,
                         me.id,
                         target_c,
-                        walls,
+                        cwalls,
                         params,
                         max_flight_time=min(1.7, vdist / max(1.0, params.bullet_speed) + 0.3),
                         max_bounces_allowed=2,
@@ -717,7 +716,7 @@ def solve_best_laser_shot(
 ) -> ShotSolution | None:
     """Find best safe laser angle (direct, 1-bounce mirror, or multi-bounce sweep)."""
     me = obs.self_tank
-    walls = nav.walls
+    cwalls = nav.compiled_walls
     valid_enemies = [e for e in enemies if not e.invuln]
     if not valid_enemies:
         return None
@@ -764,7 +763,7 @@ def solve_best_laser_shot(
             me.x,
             me.y,
             ang,
-            walls,
+            cwalls,
             targets=targets,
             max_length=laser_len,
             max_bounces=max_b,

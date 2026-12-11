@@ -10,15 +10,32 @@ def wrap_angle(a: float) -> float:
 
 
 class FastWall:
-    """Lightweight WallLike with __slots__ for fast geometry loops."""
+    """Lightweight WallLike with __slots__ and precomputed vector geometry."""
 
-    __slots__ = ("x1", "y1", "x2", "y2", "min_x", "max_x", "min_y", "max_y")
+    __slots__ = (
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "wx",
+        "wy",
+        "len_sq",
+        "inv_len_sq",
+        "min_x",
+        "max_x",
+        "min_y",
+        "max_y",
+    )
 
     def __init__(self, x1: float, y1: float, x2: float, y2: float) -> None:
         self.x1 = float(x1)
         self.y1 = float(y1)
         self.x2 = float(x2)
         self.y2 = float(y2)
+        self.wx = self.x2 - self.x1
+        self.wy = self.y2 - self.y1
+        self.len_sq = self.wx * self.wx + self.wy * self.wy
+        self.inv_len_sq = (1.0 / self.len_sq) if self.len_sq > 1e-9 else 0.0
         self.min_x = self.x1 if self.x1 < self.x2 else self.x2
         self.max_x = self.x2 if self.x1 < self.x2 else self.x1
         self.min_y = self.y1 if self.y1 < self.y2 else self.y2
