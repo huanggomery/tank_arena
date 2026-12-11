@@ -24,6 +24,15 @@ dev = [
 rl = [
     "gymnasium>=1.0",
     "pettingzoo>=1.24",
+    "torch>=2.5",
+    "stable-baselines3>=2.4",
+    "sb3-contrib>=2.4",
+    "onnx>=1.16",
+    "onnxruntime>=1.19",
+    "onnxscript>=0.1",
+    "scipy>=1.13",
+    "tensorboard>=2.17",
+    "tqdm>=4.66",
 ]
 
 [project.scripts]
