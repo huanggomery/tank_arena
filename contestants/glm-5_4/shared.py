@@ -3,13 +3,16 @@ from __future__ import annotations
 """Shared utilities for contestant 'glm-5_4' across Free-For-All and Deathmatch modes.
 
 This file is owned by the contestant. Feel free to place shared strategy helpers here.
+
+Only grid navigation and poly-line geometry live here.  Every physical query
+(wall contact, line of sight, bullet and laser paths, tank kinematics) is made
+through ``arena_physics``, the engine's own kernel, so the bots never reason
+with an approximation of the rules they are judged by.
 """
 
 import heapq
 import math
 from collections import deque
-
-TAU = math.tau
 
 
 def wrap_angle(angle: float) -> float:
@@ -141,152 +144,6 @@ class Maze:
         cs = self.cs
         return ((c + 0.5) * cs, (r + 0.5) * cs)
 
-    def cast(self, x: float, y: float, ux: float, uy: float, max_len: float):
-        """First wall hit along the ray (x, y) + t*(ux, uy), t <= max_len.
-
-        ``ux, uy`` need not be normalised; ``max_len`` is then a parameter
-        bound.  Returns ``(t, nx, ny)`` with the outward (anti-ray) normal, or
-        ``None``.
-        """
-        V = self.V
-        H = self.H
-        cs = self.cs
-        rows = self.rows
-        cols = self.cols
-        if ux > 1e-12:
-            cx = int(x // cs) + 1
-            tv = (cx * cs - x) / ux
-            dtx = cs / ux
-            scx = 1
-        elif ux < -1e-12:
-            cx = int(x // cs)
-            tv = (cx * cs - x) / ux
-            dtx = -cs / ux
-            scx = -1
-        else:
-            cx = -5
-            tv = 1e18
-            dtx = 0.0
-            scx = 0
-        if uy > 1e-12:
-            ry = int(y // cs) + 1
-            th = (ry * cs - y) / uy
-            dth = cs / uy
-            scy = 1
-        elif uy < -1e-12:
-            ry = int(y // cs)
-            th = (ry * cs - y) / uy
-            dth = -cs / uy
-            scy = -1
-        else:
-            ry = -5
-            th = 1e18
-            dth = 0.0
-            scy = 0
-        eps_t = 1e-7
-        while True:
-            t = tv if tv <= th else th
-            if t >= max_len:
-                break
-            hv = False
-            hh = False
-            tv0 = tv
-            th0 = th
-            if tv <= th + eps_t:
-                ya = y + uy * tv
-                rr = int(ya // cs)
-                if rr < 0:
-                    rr = 0
-                elif rr >= rows:
-                    rr = rows - 1
-                hv = (cx, rr) in V
-                if not hv:
-                    fr = ya - rr * cs
-                    if fr < 1e-6 and rr > 0:
-                        hv = (cx, rr - 1) in V
-                    elif cs - fr < 1e-6 and rr < rows - 1:
-                        hv = (cx, rr + 1) in V
-                cx += scx
-                tv += dtx
-            if th0 <= tv0 + eps_t:
-                xa = x + ux * th0
-                cc = int(xa // cs)
-                if cc < 0:
-                    cc = 0
-                elif cc >= cols:
-                    cc = cols - 1
-                hh = (cc, ry) in H
-                if not hh:
-                    fr = xa - cc * cs
-                    if fr < 1e-6 and cc > 0:
-                        hh = (cc - 1, ry) in H
-                    elif cs - fr < 1e-6 and cc < cols - 1:
-                        hh = (cc + 1, ry) in H
-                ry += scy
-                th += dth
-            if hv or hh:
-                nx = 0.0
-                ny = 0.0
-                if hv:
-                    nx = -float(scx)
-                if hh:
-                    ny = -float(scy)
-                return (t, nx, ny)
-        if self.extra:
-            best = None
-            for (x1, y1, x2, y2) in self.extra:
-                hit = _seg_ray(x, y, ux, uy, x1, y1, x2, y2)
-                if hit is not None and hit[0] < max_len and (best is None or hit[0] < best[0]):
-                    best = hit
-            if best is not None:
-                return best
-        return None
-
-    def trace(self, x: float, y: float, ux: float, uy: float, max_len: float, max_bounces: int):
-        """Poly-line followed by a point projectile that mirrors on walls.
-
-        Returns ``(points, lengths)`` where ``points[i]`` is a vertex and
-        ``lengths[i]`` the cumulative length at ``points[i]``.
-        """
-        ux, uy = _norm(ux, uy)
-        pts = [(x, y)]
-        cum = [0.0]
-        done = 0.0
-        rem = max_len
-        for _ in range(max_bounces + 1):
-            hit = self.cast(x, y, ux, uy, rem)
-            if hit is None:
-                x += ux * rem
-                y += uy * rem
-                pts.append((x, y))
-                cum.append(done + rem)
-                return pts, cum
-            t, nx, ny = hit
-            x += ux * t
-            y += uy * t
-            done += t
-            rem -= t
-            pts.append((x, y))
-            cum.append(done)
-            if rem <= 1e-9:
-                return pts, cum
-            # mirror
-            d = ux * nx + uy * ny
-            if d < 0.0:
-                ux -= 2.0 * d * nx
-                uy -= 2.0 * d * ny
-            x += nx * 1e-4
-            y += ny * 1e-4
-        return pts, cum
-
-    def los(self, x1: float, y1: float, x2: float, y2: float) -> bool:
-        dx = x2 - x1
-        dy = y2 - y1
-        d = math.hypot(dx, dy)
-        if d < 1e-9:
-            return True
-        return self.cast(x1, y1, dx / d, dy / d, d - 1e-6) is None
-
     def point_at(self, pts, cum, s: float) -> tuple[float, float]:
         """Point at arc-length ``s`` on a poly-line (clamped)."""
         if s <= 0.0:
@@ -344,103 +201,7 @@ class Maze:
                 best_s = c0 + t * (c1 - c0)
         return best, best_s
 
-    # ----------------------------------------------------------- tank motion
-    def resolve(self, x: float, y: float, R: float = 14.0) -> tuple[float, float]:
-        """Push a circle of radius R out of the grid walls (cell local, fast)."""
-        cs = self.cs
-        V = self.V
-        H = self.H
-        c = int(x // cs)
-        r = int(y // cs)
-        if (c, r) in V:
-            lim = c * cs + R
-            if x < lim:
-                x = lim
-        if (c + 1, r) in V:
-            lim = (c + 1) * cs - R
-            if x > lim:
-                x = lim
-        if (c, r) in H:
-            lim = r * cs + R
-            if y < lim:
-                y = lim
-        if (c, r + 1) in H:
-            lim = (r + 1) * cs - R
-            if y > lim:
-                y = lim
-        # corners (walls adjacent to the corner but outside this cell)
-        x0 = c * cs
-        y0 = r * cs
-        x1 = x0 + cs
-        y1 = y0 + cs
-        if (y - y0 < R) or (y1 - y < R) or (x - x0 < R) or (x1 - x < R):
-            R2 = R * R
-            if ((c, r - 1) in V or (c - 1, r) in H) and x - x0 < R and y - y0 < R:
-                x, y = _corner_push(x, y, x0, y0, R, 1.0, 1.0, R2)
-            if ((c + 1, r - 1) in V or (c + 1, r) in H) and x1 - x < R and y - y0 < R:
-                x, y = _corner_push(x, y, x1, y0, R, -1.0, 1.0, R2)
-            if ((c, r + 1) in V or (c - 1, r + 1) in H) and x - x0 < R and y1 - y < R:
-                x, y = _corner_push(x, y, x0, y1, R, 1.0, -1.0, R2)
-            if ((c + 1, r + 1) in V or (c + 1, r + 1) in H) and x1 - x < R and y1 - y < R:
-                x, y = _corner_push(x, y, x1, y1, R, -1.0, -1.0, R2)
-        return x, y
-
-    def step(self, x: float, y: float, angle: float, speed: float, move: int, turn: int,
-             dt: float = 1.0 / 60.0, turn_speed: float = 3.4, fwd: float = 150.0,
-            bwd: float = 100.0, acc: float = 900.0, dec: float = 1100.0, R: float = 14.0,
-             obstacles=()):
-        """One frame of tank kinematics (mirrors the engine, grid specialised)."""
-        angle = (angle + turn * turn_speed * dt) % TAU
-        # speed inertia
-        target = fwd if move > 0 else (-bwd if move < 0 else 0.0)
-        v = speed
-        if target == 0.0:
-            dv = dec * dt
-            v = 0.0 if abs(v) <= dv else v - math.copysign(dv, v)
-        elif v == 0.0 or (v * target) > 0.0:
-            rate = acc if abs(target) > abs(v) else dec
-            delta = target - v
-            step = rate * dt
-            v = target if abs(delta) <= step else v + math.copysign(step, delta)
-        else:
-            t_zero = abs(v) / dec
-            if dt <= t_zero:
-                v = v - math.copysign(dec * dt, v)
-            else:
-                a_step = acc * (dt - t_zero)
-                v = target if a_step >= abs(target) else math.copysign(a_step, target)
-        ux = math.cos(angle)
-        uy = math.sin(angle)
-        nx = x + ux * v * dt
-        ny = y + uy * v * dt
-        px, py = nx, ny
-        if obstacles:
-            for (ox, oy, orad) in obstacles:
-                min_d = R + orad
-                dx = nx - ox
-                dy = ny - oy
-                d2 = dx * dx + dy * dy
-                if d2 < min_d * min_d:
-                    d = math.sqrt(d2)
-                    if d > 1e-9:
-                        nx += (dx / d) * (min_d - d)
-                        ny += (dy / d) * (min_d - d)
-        nx, ny = self.resolve(nx, ny, R)
-        if obstacles:
-            for (ox, oy, orad) in obstacles:
-                min_d = R + orad
-                dx = nx - ox
-                dy = ny - oy
-                if dx * dx + dy * dy < (min_d - 1e-4) * (min_d - 1e-4):
-                    # wedged: engine reverts the whole displacement
-                    return x, y, angle, 0.0
-        ach = ((nx - x) * ux + (ny - y) * uy) / dt
-        if v >= 0.0:
-            v = max(0.0, min(v, ach))
-        else:
-            v = min(0.0, max(v, ach))
-        return nx, ny, angle, v
-
+    # ----------------------------------------------------------- wall distance
     def clearance(self, x: float, y: float) -> float:
         """Distance from a point to the nearest wall (exact for grid walls)."""
         cs = self.cs
@@ -533,48 +294,6 @@ class Maze:
             out.append(prev[out[-1]])
         out.reverse()
         return out
-
-
-def _corner_push(x: float, y: float, cx: float, cy: float, R: float, sx: float, sy: float, R2: float):
-    dx = x - cx
-    dy = y - cy
-    d2 = dx * dx + dy * dy
-    if d2 >= R2:
-        return x, y
-    d = math.sqrt(d2)
-    if d < 1e-9:
-        k = R * 0.70710678
-        return cx + sx * k, cy + sy * k
-    return cx + dx / d * R, cy + dy / d * R
-
-
-def _norm(ux: float, uy: float):
-    L = math.hypot(ux, uy)
-    if L < 1e-12:
-        return 1.0, 0.0
-    return ux / L, uy / L
-
-
-def _seg_ray(px, py, dx, dy, x1, y1, x2, y2):
-    """Ray p + t*(dx, dy) vs segment; returns (t, nx, ny) or None."""
-    wx = x2 - x1
-    wy = y2 - y1
-    denom = dx * wy - dy * wx
-    if abs(denom) < 1e-12:
-        return None
-    qx = x1 - px
-    qy = y1 - py
-    t = (qx * wy - qy * wx) / denom
-    u = (qx * dy - qy * dx) / denom
-    if -1e-9 <= u <= 1.0 + 1e-9 and 0.0 <= t:
-        L = math.hypot(wx, wy)
-        nx = -wy / L
-        ny = wx / L
-        if nx * dx + ny * dy > 0.0:
-            nx = -nx
-            ny = -ny
-        return (t, nx, ny)
-    return None
 
 
 def _point_seg_dist(px, py, x1, y1, x2, y2):

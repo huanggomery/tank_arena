@@ -33,6 +33,7 @@ from arena_physics import (
     can_bullet_hit_target,
     can_laser_hit_target,
     cell_center,
+    resolve_circle_walls,
     trace_laser_beam,
     trace_muzzle_spawn,
     world_to_cell,
@@ -426,14 +427,10 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         tx = clamp(e.x + vx * eff_dt, rad, self.arena.width - rad)
         ty = clamp(e.y + vy * eff_dt, rad, self.arena.height - rad)
         if self.arena.has_wall_between_points(e.x, e.y, tx, ty):
-            segs = self.arena.trace_ray_dda(e.x, e.y, vx, vy, eff_dt, 0)
-            if segs:
-                s = segs[0]
-                d = math.hypot(s.x1 - e.x, s.y1 - e.y)
-                if d > rad + 2.0:
-                    scale = (d - rad) / d
-                    return (e.x + (s.x1 - e.x) * scale, e.y + (s.y1 - e.y) * scale)
-            return (e.x, e.y)
+            cw = self.arena.compiled_walls if self.arena.compiled_walls is not None else self.arena.walls
+            return resolve_circle_walls(
+                tx, ty, e.x, e.y, rad, cw, self.arena.width, self.arena.height, passes=2
+            )
         return (tx, ty)
 
     # ------------------------------------------------------------------
@@ -451,7 +448,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         tracks: list[BulletTrack] = []
         mx, my = me.x, me.y
 
-        # Pre-cull distant/expired bullets FIRST before capping at 36 (eliminates 6P/8P 50-bullet blindness!)
+        # Pre-cull distant/expired bullets FIRST before capping at 48 (zero 8P bullet blindness!)
         in_range: list[tuple[float, Any, float]] = []
         for b in obs.bullets:
             rem_life = p.bullet_lifetime - b.age
@@ -466,9 +463,9 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 continue
             in_range.append((dx * dx + dy * dy, b, sim_t))
 
-        if len(in_range) > 36:
+        if len(in_range) > 48:
             in_range.sort(key=lambda item: item[0])
-            in_range = in_range[:36]
+            in_range = in_range[:48]
 
         for _, b, sim_t in in_range:
             tr = arena.build_bullet_track(
@@ -495,11 +492,10 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         for e in enemies:
             aw = e.active_weapon
             if aw is not None and aw.id == "laser" and aw.charge_timer > 0.0:
-                segs = arena.trace_ray_dda(
+                segs = arena.trace_laser_segments(
                     e.x,
                     e.y,
-                    math.cos(e.angle),
-                    math.sin(e.angle),
+                    e.angle,
                     max_laser_len,
                     p.laser_max_bounces,
                 )
@@ -661,7 +657,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                                     if te < t_enemy_absorb:
                                         t_enemy_absorb = te
 
-            boom_limit = 1.30 if cramped else 1.24
+            boom_limit = 1.40 if cramped else 1.24
             for seg in segs:
                 bounces_made = b_cnt + seg.bounce_idx
                 if bounces_made == 0 and seg.t1 < p.self_damage_grace:
@@ -889,6 +885,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         max_len = p.laser_max_length_cells * p.cell_size
         max_b = p.laser_max_bounces
         open_ar = obs.final_showdown
+        cw = arena.compiled_walls if arena.compiled_walls is not None else obs.walls
 
         sorted_enemies = sorted(
             enemies,
@@ -898,150 +895,173 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             ),
         )
         pred_targets: list[tuple[TankView, float, float, bool]] = []
+        shield_map: dict[str, bool] = {}
         for e in sorted_enemies:
-            px, py = self._predict_enemy_pos(e, p.laser_charge_duration * 0.72, open_ar)
+            px, py = self._predict_enemy_pos(e, p.laser_charge_duration * 0.78, open_ar)
             e_shield = any(b.id == "shield" and b.stacks > 0 for b in e.buffs)
             pred_targets.append((e, px, py, e_shield))
+            shield_map[e.id] = e_shield
 
-        if self._is_freeze_window_safe(me, bullet_tracks, laser_threats, has_shield, 0.25):
-            segs_cur = arena.trace_ray_dda(mx, my, math.cos(mang), math.sin(mang), max_len, max_b)
-            dda_hit_any = False
-            dda_self_bad = False
-            cur_hit_r_sq = (p.tank_radius + 1.0) ** 2
-            cur_self_r_sq = (p.tank_radius + 3.0) ** 2
-            for s in segs_cur:
-                if s.bounce_idx > 0:
-                    d2s, _ = min_dist_sq_point_segment(mx, my, s.x0, s.y0, s.x1, s.y1)
-                    if d2s < cur_self_r_sq:
-                        dda_self_bad = True
-                        break
-                if not dda_hit_any:
-                    for e, px, py, _ in pred_targets:
-                        d2e, _ = min_dist_sq_point_segment(px, py, s.x0, s.y0, s.x1, s.y1)
-                        if d2e < cur_hit_r_sq:
-                            dda_hit_any = True
+        # 1. Exact C++ immediate-fire check at current barrel angle
+        if self._is_freeze_window_safe(me, bullet_tracks, laser_threats, has_shield, 0.24):
+            fire_targets = [CircleTarget(me.id, mx, my, p.tank_radius + 2.5)]
+            for e, px, py, _ in pred_targets:
+                fire_targets.append(CircleTarget(e.id, px, py, p.tank_radius - 1.5))
+            res = trace_laser_beam(
+                mx, my, mang, cw, fire_targets, max_length=max_len, max_bounces=max_b
+            )
+            self_hit = any(
+                h.target_id == me.id
+                and can_laser_hit_target(me.id, me.id, h.segment_index, p.self_damage_enabled)
+                for h in res.hits
+            )
+            if not self_hit:
+                enemy_hits = [h for h in res.hits if h.target_id != me.id]
+                if enemy_hits:
+                    # Verify angular self-safety margin (+/- 0.018 rad) in C++ (~4 us)
+                    self_guard = (CircleTarget(me.id, mx, my, p.tank_radius + 4.0),)
+                    safe_margin = True
+                    for d_ang in (-0.018, 0.018):
+                        rm = trace_laser_beam(
+                            mx, my, mang + d_ang, cw, self_guard, max_length=max_len, max_bounces=max_b
+                        )
+                        if any(
+                            can_laser_hit_target(me.id, me.id, h.segment_index, p.self_damage_enabled)
+                            for h in rm.hits
+                        ):
+                            safe_margin = False
                             break
+                    if safe_margin:
+                        return (
+                            True,
+                            ShotCandidate(
+                                mang,
+                                enemy_hits[0].target_id,
+                                300.0,
+                                p.laser_charge_duration,
+                                enemy_hits[0].segment_index,
+                                is_laser=True,
+                            ),
+                        )
 
-            if dda_hit_any and not dda_self_bad:
-                if arena.is_grid_aligned and arena.cell_walls_1x1:
-                    seen_w: set[int] = set()
-                    beam_walls = []
-                    cs_inv = 1.0 / arena.cell_size
-                    for s in segs_cur:
-                        c0 = max(0, min(arena.cols - 1, int(min(s.x0, s.x1) * cs_inv) - 1))
-                        c1 = min(arena.cols - 1, int(max(s.x0, s.x1) * cs_inv) + 1)
-                        r0 = max(0, min(arena.rows - 1, int(min(s.y0, s.y1) * cs_inv) - 1))
-                        r1 = min(arena.rows - 1, int(max(s.y0, s.y1) * cs_inv) + 1)
-                        for rr in range(r0, r1 + 1):
-                            base = rr * arena.cols
-                            for cc in range(c0, c1 + 1):
-                                for w in arena.cell_walls_1x1[base + cc]:
-                                    wid = id(w)
-                                    if wid not in seen_w:
-                                        seen_w.add(wid)
-                                        beam_walls.append(w)
-                else:
-                    beam_walls = obs.walls
-
-                exact_targets = [CircleTarget(me.id, mx, my, p.tank_radius + 2.0)]
-                for e, px, py, _ in pred_targets:
-                    exact_targets.append(CircleTarget(e.id, px, py, p.tank_radius - 1.5))
-                res = trace_laser_beam(
-                    mx, my, mang, beam_walls, exact_targets, max_length=max_len, max_bounces=max_b
-                )
-                self_hit = any(
-                    h.target_id == me.id
-                    and can_laser_hit_target(me.id, me.id, h.segment_index, p.self_damage_enabled)
-                    for h in res.hits
-                )
-                if not self_hit:
-                    enemy_hits = {h.target_id for h in res.hits if h.target_id != me.id}
-                    if enemy_hits:
-                        safe_margin = True
-                        for d_ang in (-0.015, 0.015):
-                            segs_m = arena.trace_ray_dda(
-                                mx, my, math.cos(mang + d_ang), math.sin(mang + d_ang), max_len, max_b
-                            )
-                            for s in segs_m:
-                                if s.bounce_idx > 0:
-                                    d2, _ = min_dist_sq_point_segment(mx, my, s.x0, s.y0, s.x1, s.y1)
-                                    if d2 < (p.tank_radius + 4.0) ** 2:
-                                        safe_margin = False
-                                        break
-                            if not safe_margin:
-                                break
-                        if safe_margin:
-                            return (
-                                True,
-                                ShotCandidate(
-                                    mang, next(iter(enemy_hits)), 280.0, 0.15, 0, is_laser=True
-                                ),
-                            )
-
+        # 2. High-res native C++17 360-deg + analytical 1-bounce laser sniper search (~0.13ms)
         tick = obs.match.tick
-        if tick - self._laser_cache_tick < 2 and self._cached_laser_cand is not None:
-            return (False, self._cached_laser_cand)
-
+        prev_laser_ang = (
+            self._cached_laser_cand.angle
+            if (self._cached_laser_cand is not None and tick - self._laser_cache_tick <= 3)
+            else None
+        )
         cand_angles: list[float] = []
+        if prev_laser_ang is not None:
+            cand_angles.append(prev_laser_ang)
         for idx, (e, px, py, _) in enumerate(pred_targets):
             cand_angles.append(math.atan2(py - my, px - mx))
             if idx < 3:
                 cand_angles.extend(self._mirror_angles_1bounce(mx, my, px, py, max_cells=3))
 
-        phase = ((tick // 2) % 2) * (math.tau / 28.0)
-        for i in range(14):
-            cand_angles.append(phase + i * (math.tau / 14.0))
+        # 48 uniform angles (7.5 deg step) with 2-tick half-step phase -> effective 3.75 deg coverage!
+        phase = (tick % 2) * (math.tau / 96.0)
+        step_ang = math.tau / 48.0
+        for i in range(48):
+            cand_angles.append(phase + i * step_ang)
+
+        search_targets = [CircleTarget(me.id, mx, my, p.tank_radius + 4.5)]
+        for e, px, py, _ in pred_targets:
+            search_targets.append(CircleTarget(e.id, px, py, p.tank_radius - 1.2))
+        search_targets_t = tuple(search_targets)
 
         best_cand: ShotCandidate | None = None
-        hit_r_sq = (p.tank_radius - 1.5) ** 2
-        self_r_sq = (p.tank_radius + 5.0) ** 2
+        sd_on = p.self_damage_enabled
+        inv_tspd = 1.0 / max(0.1, p.turn_speed)
 
         for ang in cand_angles:
-            segs = arena.trace_ray_dda(mx, my, math.cos(ang), math.sin(ang), max_len, max_b)
-            if not segs:
+            res = trace_laser_beam(
+                mx, my, ang, cw, search_targets_t, max_length=max_len, max_bounces=max_b
+            )
+            if not res.hits:
                 continue
             self_bad = False
-            for s in segs:
-                if s.bounce_idx > 0:
-                    d2, frac = min_dist_sq_point_segment(mx, my, s.x0, s.y0, s.x1, s.y1)
-                    if d2 < self_r_sq:
-                        qx = s.x0 + frac * (s.x1 - s.x0)
-                        qy = s.y0 + frac * (s.y1 - s.y0)
-                        if not arena.has_wall_between_points(mx, my, qx, qy):
-                            self_bad = True
-                            break
-            if self_bad:
-                continue
-
             hit_score = 0.0
             first_tid = ""
             best_b = 99
-            for e, px, py, e_shield in pred_targets:
-                for s in segs:
-                    d2, frac = min_dist_sq_point_segment(px, py, s.x0, s.y0, s.x1, s.y1)
-                    if d2 < hit_r_sq:
-                        qx = s.x0 + frac * (s.x1 - s.x0)
-                        qy = s.y0 + frac * (s.y1 - s.y0)
-                        if not arena.has_wall_between_points(px, py, qx, qy):
-                            val = 90.0 if e_shield else 190.0
-                            val /= 1.0 + 0.12 * s.bounce_idx
-                            hit_score += val
-                            if not first_tid:
-                                first_tid = e.id
-                            if s.bounce_idx < best_b:
-                                best_b = s.bounce_idx
-                            break
+            seen_tids: set[str] = set()
+            for h in res.hits:
+                tid = h.target_id
+                if tid == me.id:
+                    if can_laser_hit_target(me.id, me.id, h.segment_index, sd_on):
+                        self_bad = True
+                        break
+                    continue
+                if tid in seen_tids:
+                    continue
+                seen_tids.add(tid)
+                val = 95.0 if shield_map.get(tid, False) else 210.0
+                val /= 1.0 + 0.08 * h.segment_index
+                hit_score += val
+                if not first_tid:
+                    first_tid = tid
+                if h.segment_index < best_b:
+                    best_b = h.segment_index
+            if self_bad or hit_score <= 0.0:
+                continue
 
-            if hit_score > 0.0:
+            ang_err = abs(wrap_angle(ang - mang))
+            turn_t = ang_err * inv_tspd
+            total = hit_score / (1.0 + 1.10 * turn_t)
+            if prev_laser_ang is not None and abs(wrap_angle(ang - prev_laser_ang)) < 0.08:
+                total += 16.0
+            if best_cand is None or total > best_cand.score:
+                best_cand = ShotCandidate(
+                    angle=ang,
+                    target_id=first_tid,
+                    score=total,
+                    t_flight=p.laser_charge_duration,
+                    bounces=best_b,
+                    is_laser=True,
+                )
+
+        # 3. Local fine center-of-mass refinement (+/- 0.035 rad) for maximum hit reliability
+        if best_cand is not None:
+            base_ang = best_cand.angle
+            for d_ang in (-0.035, -0.018, 0.018, 0.035):
+                ang = (base_ang + d_ang) % math.tau
+                res = trace_laser_beam(
+                    mx, my, ang, cw, search_targets_t, max_length=max_len, max_bounces=max_b
+                )
+                if not res.hits:
+                    continue
+                self_bad = False
+                hit_score = 0.0
+                first_tid = ""
+                best_b = 99
+                seen_tids = set()
+                for h in res.hits:
+                    tid = h.target_id
+                    if tid == me.id:
+                        if can_laser_hit_target(me.id, me.id, h.segment_index, sd_on):
+                            self_bad = True
+                            break
+                        continue
+                    if tid in seen_tids:
+                        continue
+                    seen_tids.add(tid)
+                    val = 95.0 if shield_map.get(tid, False) else 210.0
+                    val /= 1.0 + 0.08 * h.segment_index
+                    hit_score += val
+                    if not first_tid:
+                        first_tid = tid
+                    if h.segment_index < best_b:
+                        best_b = h.segment_index
+                if self_bad or hit_score <= 0.0:
+                    continue
                 ang_err = abs(wrap_angle(ang - mang))
-                turn_t = ang_err / p.turn_speed
-                total = hit_score / (1.0 + 1.0 * turn_t)
-                if best_cand is None or total > best_cand.score:
+                total = hit_score / (1.0 + 1.10 * (ang_err * inv_tspd))
+                if total > best_cand.score:
                     best_cand = ShotCandidate(
                         angle=ang,
                         target_id=first_tid,
                         score=total,
-                        t_flight=0.15,
+                        t_flight=p.laser_charge_duration,
                         bounces=best_b,
                         is_laser=True,
                     )
@@ -1303,12 +1323,22 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 if best_rico_q >= r_thresh:
                     return True
             else:
-                if me.ammo >= 6 and rico_t_hit <= 0.92:
-                    r_thresh = 0.36
-                elif me.ammo == 5 and rico_t_hit <= 0.80:
-                    r_thresh = 0.46
+                # Own-Ricochet Flood Guard: in crowded rooms, don't clutter own escape space with >3 own bounces
+                has_sh_self = any(b.id == "shield" and b.stacks > 0 for b in me.buffs)
+                if not has_sh_self and not rico_quick_clean:
+                    own_near_r = sum(
+                        1
+                        for b in obs.bullets
+                        if b.owner_id == me.id and abs(b.x - mx) < 380.0 and abs(b.y - my) < 380.0
+                    )
+                    if own_near_r >= 4:
+                        return False
+                if me.ammo >= 6 and rico_t_hit <= 0.95:
+                    r_thresh = 0.30
+                elif me.ammo == 5 and rico_t_hit <= 0.85:
+                    r_thresh = 0.38
                 elif me.ammo == 4 and rico_quick_clean:
-                    r_thresh = 0.54
+                    r_thresh = 0.50
                 else:
                     return False
                 if rico_has_shield and me.ammo >= 6:
@@ -1341,8 +1371,6 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         )[:3]
 
         best: ShotCandidate | None = None
-        do_1bounce = (obs.match.tick % 2 == 0) or open_ar
-        do_2bounce = obs.match.tick % 4 == 0
         burst_phase = (
             (self.burst_idx % 3)
             if (obs.match.elapsed - self.last_fire_t <= 0.75 and me.ammo >= 2)
@@ -1405,7 +1433,14 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 ry = e.y - math.cos(lead_ang) * 32.0
                 wc_l = arena.wall_clearance(lx, ly) if not arena.has_wall_between_points(e.x, e.y, lx, ly) else 0.0
                 wc_r = arena.wall_clearance(rx, ry) if not arena.has_wall_between_points(e.x, e.y, rx, ry) else 0.0
-                open_sign = 1.0 if wc_l >= wc_r else -1.0
+                # Prefer enemy's active lateral dodge direction if moving laterally >45 px/s and not walled!
+                v_lat = -math.sin(lead_ang) * evx + math.cos(lead_ang) * evy
+                if v_lat > 45.0 and wc_l > 16.0:
+                    open_sign = 1.0
+                elif v_lat < -45.0 and wc_r > 16.0:
+                    open_sign = -1.0
+                else:
+                    open_sign = 1.0 if wc_l >= wc_r else -1.0
                 if burst_phase == 1:
                     off = fan_rad * open_sign
                 else:
@@ -1438,12 +1473,12 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                             is_laser=False,
                         )
 
-            if do_1bounce and idx < 2 and (mdist <= 5 or open_ar):
+            if idx < 2 and (mdist <= 5 or open_ar):
                 t_est = min(1.05, (dist_euclid + 85.0) / bullet_speed)
-                px1, py1 = self._predict_enemy_pos(e, t_est * 0.60, open_ar)
+                px1, py1 = self._predict_enemy_pos(e, t_est * 0.65, open_ar)
                 cand_list.extend(self._mirror_angles_1bounce(mx, my, px1, py1, max_cells=3))
 
-            if do_2bounce and idx == 0 and mdist <= 3 and not cand_list:
+            if idx == 0 and mdist <= 3 and not cand_list:
                 cand_list.extend(self._mirror_angles_2bounce(mx, my, e.x, e.y))
 
             hit_r_sq = (p.bullet_hit_radius - 1.0) ** 2
@@ -1623,13 +1658,13 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 return True
             if 24.5 <= going_for_powerup_dist <= 44.0:
                 return True
-            if closest_e is not None and closest_d < 260.0 and has_los_closest:
+            if closest_e is not None and closest_d < 245.0 and has_los_closest:
                 e_to_me = math.atan2(my - closest_e.y, mx - closest_e.x)
                 e_aim_err = abs(wrap_angle(e_to_me - closest_e.angle))
                 e_shotgun = (
                     closest_e.active_weapon is not None and closest_e.active_weapon.id == "shotgun"
                 )
-                if e_aim_err < 0.58 or e_shotgun or closest_d < 160.0:
+                if e_aim_err < 0.42 or e_shotgun or closest_d < 165.0:
                     return True
             if held_rem < 0.45 and (closest_d < 600.0 or len(obs.bullets) > 0):
                 return True
@@ -1644,7 +1679,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 my_cid = self.arena.pos_to_cid(mx, my)
                 e_cid = self.arena.pos_to_cid(closest_e.x, closest_e.y)
                 mdist = self.arena.maze_dist(my_cid, e_cid)
-                if (has_los_closest and closest_d < 430.0) or mdist <= 2:
+                if (has_los_closest and closest_d < 360.0) or mdist <= 2:
                     return True
                 if 24.5 <= going_for_powerup_dist <= 44.0 and mdist <= 5:
                     return True
@@ -1824,11 +1859,16 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             wp = self._path_cells_to_smooth_waypoint(self._cached_nav_path, mx, my)
             return (wp, primary_enemy, max(urgency_evac, 1.4), 9999.0)
 
-        # 4. Powerup Valuation & Contention
+        # 4. Powerup Valuation & Contention (scaled for 2P vs 6-8P)
         best_pu = None
         best_pu_score = 0.0
         best_pu_dist = 9999.0
-        item_values = {"shield": 11.5, "laser": 11.5, "shotgun": 9.0}
+        crowded = len(enemies) >= 4
+        item_values = {
+            "shield": 13.0 if crowded else 11.5,
+            "laser": 13.0 if crowded else 11.5,
+            "shotgun": 9.5 if crowded else 9.0,
+        }
         held_val = item_values.get(held_id or "", 0.0)
 
         for pu in obs.powerups:
@@ -1864,7 +1904,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             if min_e_md + 1 < md_me or (min_e_md <= 1 and md_me >= 2 and not has_shield):
                 val *= 0.32
             elif min_e_md >= md_me:
-                val *= 1.15
+                val *= 1.25 if len(enemies) == 1 else 1.15
 
             score = val - d_me * 1.02
             if score > best_pu_score:
@@ -1947,7 +1987,12 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 desired_md = 3
 
             sc_cid = arena.cid(obs.safe_center[0], obs.safe_center[1])
-            center_bias = 0.34 if obs.match.time_left < 72.0 else 0.12
+            if obs.match.time_left <= 13.0:
+                center_bias = 0.65
+            elif obs.match.time_left < 72.0:
+                center_bias = 0.34
+            else:
+                center_bias = 0.12
 
             best_cell = my_cid
             best_score = -1e9
@@ -2241,12 +2286,12 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         # - Mid/Long-Range Gunfight (>=165px, non-rushing): 26.0px soft buffer & 0.55s dwell + strong axis-clear
         #   so tank NEVER backs straight down oncoming mid-range bullet lines!
         close_blitz = has_rusher or closest_los_dist < 165.0
-        soft_r = p.bullet_hit_radius + (6.5 if close_blitz else 8.0)
+        soft_r = p.bullet_hit_radius + (6.5 if close_blitz else (9.5 if obs.final_showdown else 8.0))
         soft_r_sq = soft_r * soft_r
         soft_w = 4.5 if close_blitz else 6.0
         max_check_t = 0.85 if close_blitz else 1.05
         dwell_mult = 0.32 if close_blitz else 0.48
-        oncoming_w = 4.5 if close_blitz else 8.5
+        oncoming_w = (4.5 if close_blitz else 8.5) * (1.25 if obs.final_showdown else 1.0)
         raw_segs: list[
             tuple[float, tuple[float, float, float, float, float, float, int, str, float, float, float, float, float, float]]
         ] = []
@@ -2301,10 +2346,10 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                     )
                 )
 
-        # Keep up to 24 mathematically-reachable segments (zero blindness even in 30-bullet fights!)
-        if len(raw_segs) > 24:
+        # Keep up to 28 mathematically-reachable segments (zero blindness even in 8P bullet storms!)
+        if len(raw_segs) > 28:
             raw_segs.sort(key=lambda item: item[0])
-            flat_segs = [item[1] for item in raw_segs[:24]]
+            flat_segs = [item[1] for item in raw_segs[:28]]
         else:
             flat_segs = [item[1] for item in raw_segs]
 
@@ -2330,7 +2375,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
 
         # Sharp multi-scale rollout schedule:
         # Threat: 2x dt1 + 2x dt2 + 7x dt3 = 0.450s active + 0.55s smooth dwell = 1.00s
-        #         (prevents backing straight down oncoming bullet lines past horizon!)
+        #         (keeps moving candidates agile without open-loop horizon paralysis!)
         # Calm:   6x dt3 = 0.300s active
         dt1 = p.dt
         dt2 = p.dt * 2.0
@@ -2446,17 +2491,17 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             and me.fire_cooldown <= 0.08
             and (me.ammo >= 1 or held_id == "laser" or obs.final_showdown)
         )
+        any_oncoming = bool(oncoming_rays)
         laser_lock_boost = (
             aim_is_laser
             and held_id == "laser"
             and aim_priority > 75.0
-            and not has_threats
+            and not any_oncoming
         )
         # Pure safe transit ONLY when NO enemy is nearby (LOS <460 or corner <260),
         # NO oncoming bullets, traveling >65px, and not actively aiming a live shot!
         # In transit: force full 150 px/s forward cruising.
         # In combat proximity: NEVER penalize backpedaling or spin our back to an enemy!
-        any_oncoming = bool(oncoming_rays)
         in_transit = (
             (not near_enemies)
             and (not any_oncoming)
@@ -2469,6 +2514,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         best_first_turn = 0
         min_imminent_hits = 999
         any_bullet_close = False
+        stage1_results: list[tuple[float, int, int, float, float, float, float, float, float]] = []
 
         rad = p.tank_radius
         f_spd = p.forward_speed
@@ -2863,10 +2909,117 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             if hits_flag < min_imminent_hits:
                 min_imminent_hits = hits_flag
 
+            if has_threats and flat_segs:
+                stage1_results.append((score, m1, t1, x, y, ang, spd, t_cur, haz_time_acc))
+
             if score > best_score:
                 best_score = score
                 best_first_move = m1
                 best_first_turn = t1
+
+        # ---- Stage-2 Closed-Loop Escape Verification (0.45s -> 0.85s) ----
+        # Enabled by C++17 kinematics: verifies top-5 Stage-1 actions don't walk into
+        # an unavoidable bullet trap, WITHOUT causing open-loop horizon paralysis!
+        if has_threats and flat_segs and len(stage1_results) >= 2:
+            stage1_results.sort(key=lambda item: item[0], reverse=True)
+            s2_segs = [fs for fs in flat_segs if fs[5] > 0.44 and fs[4] < 0.86]
+            if s2_segs:
+                s2_branches = ((1, 0), (-1, 0), (1, -1), (1, 1), (0, 0))
+                s2_dt = p.dt * 6.0  # 0.10s x 4 = 0.40s closed-loop escape window
+                inv_s2_dt = 1.0 / s2_dt
+                trap_pen = 85000.0 if has_shield else 420000.0
+                best_s2_score = -1e18
+                for s1_sc, m1, t1, sx, sy, sang, sspd, t0_s2, haz0 in stage1_results[:5]:
+                    min_b_hits = 99
+                    clean_cnt = 0
+                    for bm, bt in s2_branches:
+                        bx, by, bang, bspd = sx, sy, sang, sspd
+                        bt_cur = t0_s2
+                        bhaz = haz0
+                        bhits = 0
+                        for _ in range(4):
+                            bnx, bny, bnang, bnspd = step_fast(
+                                bx, by, bang, bspd, bm, bt, s2_dt,
+                                rad, f_spd, b_spd, acc, dec, t_spd, ()
+                            )
+                            bpvx = (bnx - bx) * inv_s2_dt
+                            bpvy = (bny - by) * inv_s2_dt
+                            bt_next = bt_cur + s2_dt
+                            for fs in s2_segs:
+                                ft0 = fs[4]
+                                ft1 = fs[5]
+                                if ft1 <= bt_cur or ft0 >= bt_next:
+                                    continue
+                                if (
+                                    (bnx < fs[9] and bx < fs[9])
+                                    or (bnx > fs[10] and bx > fs[10])
+                                    or (bny < fs[11] and by < fs[11])
+                                    or (bny > fs[12] and by > fs[12])
+                                ):
+                                    continue
+                                ov0 = ft0 if ft0 > bt_cur else bt_cur
+                                ov1 = ft1 if ft1 < bt_next else bt_next
+                                dt_ov = ov1 - ov0
+                                if dt_ov <= 1e-7:
+                                    continue
+                                px0 = bx + bpvx * (ov0 - bt_cur)
+                                py0 = by + bpvy * (ov0 - bt_cur)
+                                bvx, bvy = fs[2], fs[3]
+                                bx0 = fs[0] + bvx * (ov0 - ft0)
+                                by0 = fs[1] + bvy * (ov0 - ft0)
+                                rrx = px0 - bx0
+                                rry = py0 - by0
+                                rvx = bpvx - bvx
+                                rvy = bpvy - bvy
+                                rvv = rvx * rvx + rvy * rvy
+                                if rvv <= 1e-9:
+                                    tr_rel = 0.0
+                                    d2 = rrx * rrx + rry * rry
+                                else:
+                                    tr_rel = -(rrx * rvx + rry * rvy) / rvv
+                                    if tr_rel < 0.0:
+                                        tr_rel = 0.0
+                                    elif tr_rel > dt_ov:
+                                        tr_rel = dt_ov
+                                    ddx = rrx + rvx * tr_rel
+                                    ddy = rry + rvy * tr_rel
+                                    d2 = ddx * ddx + ddy * ddy
+                                if d2 < hit_r_sq:
+                                    t_at = ov0 + tr_rel
+                                    if fs[7] == me_id and not can_bullet_hit_target(
+                                        me_id, me_id, fs[6], fs[8] + t_at, sd_on, sd_grace
+                                    ):
+                                        continue
+                                    tx_at = px0 + bpvx * tr_rel
+                                    ty_at = py0 + bpvy * tr_rel
+                                    bx_at = bx0 + bvx * tr_rel
+                                    by_at = by0 + bvy * tr_rel
+                                    if int(tx_at * inv_cs) != int(bx_at * inv_cs) or int(ty_at * inv_cs) != int(by_at * inv_cs):
+                                        if has_wall(tx_at, ty_at, bx_at, by_at):
+                                            continue
+                                    bhits += 1
+                                    break
+                            if bhits > 0:
+                                break
+                            if hazard_cids:
+                                if arena.pos_to_cid(bnx, bny) in hazard_cids:
+                                    bhaz += s2_dt
+                                    if bhaz >= poison_lim:
+                                        bhits += 1
+                                        break
+                                else:
+                                    bhaz = 0.0
+                            bx, by, bang, bspd = bnx, bny, bnang, bnspd
+                            bt_cur = bt_next
+                        if bhits < min_b_hits:
+                            min_b_hits = bhits
+                        if bhits == 0:
+                            clean_cnt += 1
+                    adj_sc = s1_sc - min_b_hits * trap_pen + clean_cnt * 6.0
+                    if adj_sc > best_s2_score:
+                        best_s2_score = adj_sc
+                        best_first_move = m1
+                        best_first_turn = t1
 
         return (
             best_first_move,

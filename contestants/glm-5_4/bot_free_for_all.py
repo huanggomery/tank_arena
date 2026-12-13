@@ -4,10 +4,13 @@ from __future__ import annotations
 
 Design overview
 ---------------
-* ``shared.Maze`` mirrors the engine physics on the cell grid (validated against
-  ``arena_physics``): wall ray casting, bullet poly-lines and tank kinematics.
+* Every physical query goes through ``arena_physics``, the engine's own kernel
+  (1:1 with the match simulation): line of sight, bullet and laser paths, the
+  muzzle trace and the tank kinematics.  ``shared.Maze`` only provides the cell
+  grid for navigation (Dijkstra, cell look-ups) and poly-line geometry.
 * Every in-flight bullet is tracked as a deterministic poly-line, so the exact
-  position of each bullet at any future frame is known.
+  position of each bullet at any future frame is known (until the engine
+  destroys it: bounce limit or lifetime).
 * Movement uses a receding-horizon rollout: when a real bullet would reach us,
   a handful of manoeuvres are simulated with the engine kinematics and scored
   against those bullet futures, the poison flood and the navigation target; the
@@ -24,15 +27,24 @@ Design overview
   position and the bullet cannot come back onto our own predicted trajectory
   (1 HP, self damage enabled).
 * Navigation keeps a stand-off distance: kite away when an enemy is close
-  without a firing line, hunt to ~340 px otherwise, grab power-ups when nobody
-  is near, and leave the poison zone early.  While kiting from an enemy closer
-  than ~300 px the hull already points at it (backing off at a steady speed), so
-  the gun is ready the moment the firing line opens.
+  without a firing line, hunt to ~340 px otherwise, grab power-ups while the
+  nearest enemy is at least ~300 px away, and leave the poison zone early.
+  While kiting from an enemy closer than ~300 px the hull already points at it
+  (backing off at a steady speed), so the gun is ready the moment the firing
+  line opens.
 """
 
 import math
 import os
 
+from arena_physics import (
+    CircleTarget,
+    segment_hits_any_wall,
+    step_bullet_ccd,
+    step_tank_kinematics_inertial,
+    trace_laser_beam,
+    trace_muzzle_spawn,
+)
 from game_params import DEFAULT_PARAMS, GameParams
 from shared import Maze, wrap_angle
 from tank_arena_sdk import Action, BaseBot, Observation
@@ -41,27 +53,6 @@ DT = 1.0 / 60.0
 _EMPTY: frozenset = frozenset()
 TRACE_PATH = os.environ.get("GLM54_TRACE")
 HORIZON = 32
-FWD, BWD, ACC, DEC = 150.0, 100.0, 900.0, 1100.0  # engine speed limits, as in Maze.step
-
-
-def _osc_segs(v: float, d: int, H: int):
-    """Move schedule of the speed oscillation: ``d`` (+1 / -1) is held until the engine's
-    acceleration has carried the speed from ``v`` to its extreme in that direction, then
-    the other way, and so on until ``H`` frames are covered: the speed never settles."""
-    segs = []
-    left = H
-    while left > 0:
-        t = FWD if d > 0 else -BWD
-        if abs(v) < 1e-6 or v * t > 0.0:
-            dt = abs(t - v) / (ACC if abs(t) > abs(v) else DEC)
-        else:
-            dt = abs(v) / DEC + abs(t) / ACC
-        n = min(left, max(1, math.ceil(dt / DT - 1e-6)))
-        segs.append((n, d))
-        left -= n
-        v = t
-        d = -d
-    return segs
 
 
 def _jinks(H: int):
@@ -73,6 +64,19 @@ def _jinks(H: int):
     """
     return (((H, 0),), ((6, 0), (H - 6, -1)), ((8, -1), (6, 0), (H - 14, -1)),
             ((10, -1), (6, 1), (H - 16, -1)), ((4, 1), (H - 4, -1)), ((14, -1), (4, 1), (H - 18, -1)))
+
+
+def _cycle_segs(k: int, f: int, r: int, H: int):
+    """Move schedule [(frames, move), ...] of the gear cycle (``f`` frames forward, ``r``
+    frames reverse) over the next ``H`` frames, starting at cycle frame ``k``."""
+    segs = []
+    left = H
+    while left > 0:
+        n = min(left, (f if k < f else f + r) - k)
+        segs.append((n, 1 if k < f else -1))
+        k = (k + n) % (f + r)
+        left -= n
+    return segs
 
 
 def _item_id(obj) -> str:
@@ -87,10 +91,18 @@ def _item_id(obj) -> str:
     return str(obj)
 
 
-class _Bullet:
-    __slots__ = ("x", "y", "vx", "vy", "speed", "pts", "cum", "s", "owner", "age", "mzv")
+def _lengths(pts):
+    """Cumulative length at every vertex of a poly-line traced by the kernel."""
+    cum = [0.0]
+    for i in range(1, len(pts)):
+        cum.append(cum[-1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+    return cum
 
-    def __init__(self, x, y, vx, vy, speed, pts, cum, owner, age, mzv):
+
+class _Bullet:
+    __slots__ = ("x", "y", "vx", "vy", "speed", "pts", "cum", "s", "owner", "age", "mzv", "bl")
+
+    def __init__(self, x, y, vx, vy, speed, pts, cum, owner, age, mzv, bl):
         self.x = x
         self.y = y
         self.vx = vx
@@ -102,6 +114,7 @@ class _Bullet:
         self.owner = owner
         self.age = age
         self.mzv = mzv
+        self.bl = bl
 
 
 class _Enemy:
@@ -133,6 +146,14 @@ class Glm54FreeForAllBot(BaseBot):
     SHIELD_D = 260.0  # shields are stripped (one round each) only inside this distance
     SHIELD_HIT = 150.0  # shield used when the cost of the bullets about to hit exceeds this
     PRE_D = 300.0  # no firing line, enemy closer than this: hull held on it while backing off
+    TURN_W = 0.5  # weight of the extra lead error allowed for a target that is turning
+    LZ_RISK = 50.0  # a laser's 0.15 s stand-still is not paid while bullets threaten us
+    LZ_TURN = 30  # frames of turning accepted to bring the hull onto a laser solution (duel: 10)
+    LZ_D = 9.0  # beam must pass this close to the predicted target position (fast target: 4)
+    LZ_D_FAST = 4.0
+    ITEM_D = 300.0  # items are fetched only while the nearest enemy is at least this far
+    OSC_F = 12  # duel gear cycle: frames of forward gear, then OSC_R frames of reverse
+    OSC_R = 16
 
     def __init__(self) -> None:
         self.params: GameParams = DEFAULT_PARAMS
@@ -143,6 +164,7 @@ class Glm54FreeForAllBot(BaseBot):
     # ------------------------------------------------------------------ setup
     def _reset(self) -> None:
         self.mzv = 0
+        self.walls = ()  # obs.walls of the current frame (the kernel's compiled cache)
         self.bullets: dict = {}
         self.enemies: dict = {}
         self.tick = 0
@@ -155,7 +177,7 @@ class Glm54FreeForAllBot(BaseBot):
         self.target_cell = None
         self.item_pos = None
         self.mode = "roam"
-        self._osc = -1  # direction (+1 / -1) of the duel speed oscillation in progress
+        self.osc_k = 0  # frame of the duel gear cycle
         self.dist_c = None
         self.dist_c_sig = None
         self.step = 3.4 * DT
@@ -204,21 +226,24 @@ class Glm54FreeForAllBot(BaseBot):
                 self.warn_tick = self.tick
             self.path = None
         life = self.params.bullet_lifetime
+        self.walls = obs.walls
         keep = {}
         mzv = self.mzv
         for b in obs.bullets:
             rec = self.bullets.get(b.id)
             speed = math.hypot(b.vx, b.vy)
             if rec is None or rec.mzv != mzv or abs(rec.speed - speed) > 1e-6:
-                rem = max(0.0, life - b.age) * speed
-                pts, cum = mz.trace(b.x, b.y, b.vx, b.vy, rem, 8)
-                rec = _Bullet(b.x, b.y, b.vx, b.vy, speed, pts, cum, b.owner_id, b.age, mzv)
+                pts, cum = self._bullet_path(b.x, b.y, b.vx, b.vy, b.bounces_left, life - b.age)
+                rec = _Bullet(b.x, b.y, b.vx, b.vy, speed, pts, cum, b.owner_id, b.age, mzv, b.bounces_left)
+            elif rec.bl != b.bounces_left:
+                rec.pts, rec.cum = self._bullet_path(b.x, b.y, b.vx, b.vy, b.bounces_left, life - b.age, True)
+                rec.s = 0.0
+                rec.bl = b.bounces_left
             else:
                 rec.s += speed * DT
                 px, py = mz.point_at(rec.pts, rec.cum, rec.s)
                 if (px - b.x) ** 2 + (py - b.y) ** 2 > 4.0:
-                    rem = max(0.0, life - b.age) * speed
-                    rec.pts, rec.cum = mz.trace(b.x, b.y, b.vx, b.vy, rem, 8)
+                    rec.pts, rec.cum = self._bullet_path(b.x, b.y, b.vx, b.vy, b.bounces_left, life - b.age)
                     rec.s = 0.0
             rec.age = b.age
             rec.x = b.x
@@ -273,36 +298,31 @@ class Glm54FreeForAllBot(BaseBot):
         k = v / om
         return e.x + k * (math.sin(a1) - math.sin(a0)), e.y - k * (math.cos(a1) - math.cos(a0))
 
-    def _muzzle(self, x: float, y: float, angle: float):
-        """Bullet spawn (position, direction) after the in-barrel trace.
+    def _bullet_path(self, x: float, y: float, vx: float, vy: float, bl: int, t: float, nudge: bool = False):
+        """Poly-line ``(points, cumulative lengths)`` of a bullet over the next
+        ``t`` seconds, traced by the engine kernel (bounces, bounce limit).
 
-        The last value is True when the barrel itself touches a wall (the round
-        would bounce inside the barrel and kill the shooter).
+        Positions come rounded to 0.1 px, so a round observed right after a
+        bounce sits exactly on the wall line, where the kernel would reflect it
+        again: ``nudge`` starts it a hair along its heading instead.
         """
-        mz = self.maze
-        ux, uy = math.cos(angle), math.sin(angle)
-        hit = mz.cast(x, y, ux, uy, 20.0)
-        if hit is None:
-            return x + ux * 20.0, y + uy * 20.0, ux, uy, False
-        t, nx, ny = hit
-        x = x + ux * t + nx * 1e-4
-        y = y + uy * t + ny * 1e-4
-        d = ux * nx + uy * ny
-        if d < 0.0:
-            ux -= 2.0 * d * nx
-            uy -= 2.0 * d * ny
-        rem = 20.0 - t
-        hit2 = mz.cast(x, y, ux, uy, rem)
-        if hit2 is not None:
-            t2, nx2, ny2 = hit2
-            x = x + ux * t2 + nx2 * 1e-4
-            y = y + uy * t2 + ny2 * 1e-4
-            d = ux * nx2 + uy * ny2
-            if d < 0.0:
-                ux -= 2.0 * d * nx2
-                uy -= 2.0 * d * ny2
-            return x, y, ux, uy, True
-        return x + ux * rem, y + uy * rem, ux, uy, True
+        if nudge:
+            k = 1e-4 / math.hypot(vx, vy)
+            x += vx * k
+            y += vy * k
+        r = step_bullet_ccd(x, y, vx, vy, bl, self.walls, max(0.0, t))
+        return list(r.path_points), _lengths(r.path_points)
+
+    def _muzzle(self, x: float, y: float, angle: float, speed: float):
+        """Engine muzzle trace for a round fired along ``angle``: ``(x, y, ux, uy,
+        bounces_left, stuck)``.
+
+        ``stuck`` is True when the barrel itself touches a wall (the round would
+        bounce inside the barrel and kill the shooter).
+        """
+        p = self.params
+        r = trace_muzzle_spawn(x, y, angle, p.barrel_length, speed, p.bullet_max_bounces, self.walls)
+        return r.x, r.y, r.vx / speed, r.vy / speed, r.bounces_left, r.bounce_count > 0 or r.destroyed
 
     # ------------------------------------------------------------- navigation
     def _plan(self, obs: Observation, me, myc, flood: bool) -> None:
@@ -363,14 +383,14 @@ class Glm54FreeForAllBot(BaseBot):
                     nd, ne = d, e
             self.item_pos = None
             best = None
-            if ne is None or nd > 450.0:
-                for pu in obs.powerups:
-                    c = mz.cell_of(pu.x, pu.y)
-                    d = dist.get(c)
-                    if d is None or d >= 700.0:
-                        continue
-                    if best is None or d < best[0]:
-                        best = (d, c, pu.x, pu.y)
+            go = ne is None or nd > self.ITEM_D
+            for pu in obs.powerups if go else ():
+                c = mz.cell_of(pu.x, pu.y)
+                d = dist.get(c)
+                if d is None or d >= 700.0:
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, c, pu.x, pu.y)
             if best is not None:
                 target = best[1]
                 self.item_pos = (best[2], best[3])
@@ -401,7 +421,7 @@ class Glm54FreeForAllBot(BaseBot):
                 target = cand[0][1]
                 for sc, c in cand[:14]:
                     x, y = mz.center(*c)
-                    if mz.los(x, y, ne.x, ne.y):
+                    if not segment_hits_any_wall(x, y, ne.x, ne.y, self.walls):
                         target = c
                         break
                 self.mode = "hunt"
@@ -531,7 +551,6 @@ class Glm54FreeForAllBot(BaseBot):
         charge completes: model it as a fast bullet that reaches us at that frame.
         A laser that is merely held may be fired at any moment: same model with a
         softer weight, which keeps us moving off the holder's barrel line."""
-        mz = self.maze
         p = self.params
         spd = 1200.0
         for e in self.enemies.values():
@@ -541,9 +560,11 @@ class Glm54FreeForAllBot(BaseBot):
             kc = int(e.charge / DT + 0.5) if charging else 12
             if kc < 1:
                 kc = 1
-            pts, cum = mz.trace(e.x, e.y, math.cos(e.angle), math.sin(e.angle),
-                                p.laser_max_length_cells * p.cell_size, p.laser_max_bounces)
-            d, s = mz.seg_dist(pts, cum, me.x, me.y, 0.0, cum[-1])
+            pts = trace_laser_beam(e.x, e.y, e.angle, self.walls,
+                                   max_length=p.laser_max_length_cells * p.cell_size,
+                                   max_bounces=p.laser_max_bounces).points
+            cum = _lengths(pts)
+            d, s = self.maze.seg_dist(pts, cum, me.x, me.y, 0.0, cum[-1])
             if d < (70.0 if charging else 40.0):
                 s0 = max(0.0, s + 12.0 - kc * spd * DT)
                 out.append((pts, cum, s0, spd, 1.0 if charging else 0.5, charging, d))
@@ -551,21 +572,24 @@ class Glm54FreeForAllBot(BaseBot):
     def _rollout(self, me, seq, H: int, obstacles, tp, cx, cy):
         mz = self.maze
         cs = mz.cs
-        step = mz.step
+        kstep = step_tank_kinematics_inertial
+        walls = self.walls
+        aw = mz.w
+        ah = mz.h
         haz = self.hazard
         warn = self.warning
         x, y, a, v = me.x, me.y, me.angle, me.speed
         if len(obstacles) > 1:
             # the hull moves at most 2.5 px per frame: distant tanks cannot interfere
             reach = H * 2.5 + 18.0
-            obstacles = [o for o in obstacles if (o[0] - x) ** 2 + (o[1] - y) ** 2 < (reach + o[2]) ** 2]
+            obstacles = [o for o in obstacles if (o.x - x) ** 2 + (o.y - y) ** 2 < (reach + o.radius) ** 2]
         cost = 0.0
         traj = []
         haz_run = 0
         still = 0
         for k in range(H):
             mv, tn = seq[k]
-            x, y, a, v = step(x, y, a, v, mv, tn, obstacles=obstacles)
+            x, y, a, v = kstep(x, y, a, v, mv, tn, walls, aw, ah, DT, obstacles=obstacles)
             traj.append((x, y))
             for (bp, w, _real) in tp:
                 bx, by = bp[k]
@@ -687,12 +711,11 @@ class Glm54FreeForAllBot(BaseBot):
             return False, 0, None
         if me.active_weapon is not None and float(getattr(me.active_weapon, "charge_timer", 0.0) or 0.0) > 0.0:
             return False, 0, None
-        mz = self.maze
         myid = me.id
         p = self.params
         speed = p.bullet_speed * (p.ffa_final_showdown_bullet_speed_mult if obs.final_showdown else 1.0)
         shotgun = "shotgun" in _item_id(me.active_weapon).lower()
-        sx, sy, _, _, _ = self._muzzle(me.x, me.y, me.angle)
+        sx, sy, _, _, _, _ = self._muzzle(me.x, me.y, me.angle, speed)
         best = None
         aim = None
         dbg = [] if self._trace is not None else None
@@ -710,15 +733,15 @@ class Glm54FreeForAllBot(BaseBot):
                     if abs(wrap_angle(ang - (me.angle + tn_ * st))) < 0.35:
                         # the target must be reachable from the muzzle: a wall corner in
                         # between sends the round straight back into us
-                        mx, my_, _, _, stuck = self._muzzle(me.x, me.y, me.angle + tn_ * st)
-                        if not stuck and mz.los(mx, my_, e.x, e.y):
+                        mx, my_, _, _, _, stuck = self._muzzle(me.x, me.y, me.angle + tn_ * st, speed)
+                        if not stuck and not segment_hits_any_wall(mx, my_, e.x, e.y, self.walls):
                             return True, tn_, None
             t = dist / speed
             px, py = self._predict(e, t)
             t = math.hypot(px - sx, py - sy) / speed
             px, py = self._predict(e, t)
             phi = math.atan2(py - sy, px - sx)
-            if not mz.los(sx, sy, px, py):
+            if segment_hits_any_wall(sx, sy, px, py, self.walls):
                 if dbg is not None:
                     dbg.append([round(dist), "nolos"])
                 continue
@@ -727,7 +750,7 @@ class Glm54FreeForAllBot(BaseBot):
             ly = (py - sy) / D
             vperp = abs(e.vx * -ly + e.vy * lx)
             curve = 2.0 * abs(e.speed / e.omega) if abs(e.omega) > 1e-6 else 1e9
-            margin = 0.8 + 1.5 * t + 0.08 * vperp * t + min(0.5 * abs(e.speed * e.omega) * t * t, curve)
+            margin = 0.8 + 1.5 * t + 0.08 * vperp * t + min(self.TURN_W * abs(e.speed * e.omega) * t * t, curve)
             if e.speed < 25.0 and abs(e.omega) < 0.3:
                 margin *= 0.5
             if e.charge > 0.0:
@@ -757,9 +780,9 @@ class Glm54FreeForAllBot(BaseBot):
             safe = False
             if q > 0.0:
                 ang = me.angle + fturn * st
-                mx, my_, _, _, stuck = self._muzzle(me.x, me.y, ang)
+                mx, my_, ux, uy, bl, stuck = self._muzzle(me.x, me.y, ang, speed)
                 if not stuck:
-                    pts, cum = mz.trace(mx, my_, math.cos(ang), math.sin(ang), p.bullet_lifetime * speed, 8)
+                    pts, cum = self._bullet_path(mx, my_, ux * speed, uy * speed, bl, p.bullet_lifetime)
                     safe = self._shot_safe(pts, cum, speed, traj, H)
             if dbg is not None:
                 dbg.append([round(D), round(err, 1), round(margin, 1), round(q, 1), safe, round(e.speed), round(vperp)])
@@ -824,39 +847,54 @@ class Glm54FreeForAllBot(BaseBot):
             return False
         if "shotgun" in item:
             return combat and D_near < 520.0
-        if "laser" in item:
-            return self._laser_ok(obs, me, real_cost)
-        return False
+        return False  # the laser is fired by _laser_plan, not here
 
-    def _laser_ok(self, obs: Observation, me, real_cost: float) -> bool:
-        """A laser is worth its 0.15 s stand-still when a target will be on the beam
-        (allowing for its motion during the charge)."""
+    def _laser_plan(self, me, kmax: int):
+        """Laser solution on the hull's turn grid, straight or off a wall.
+
+        In ``kmax`` frames of turning the hull can only take the angles
+        ``me.angle + k * step``.  The beam is traced for a coarse sweep of those
+        angles and for every grid angle around the best one; each beam is measured
+        against the enemies' predicted positions at the moment it would fire.
+        Returns ``(k, dist, fast)`` for the closest solution, or None.
+        """
         mz = self.maze
         p = self.params
-        cd = p.laser_charge_duration
-        if real_cost > 50.0:
-            return False
         reach = p.laser_max_length_cells * p.cell_size
-        ux, uy = math.cos(me.angle), math.sin(me.angle)
-        pts, cum = mz.trace(me.x, me.y, ux, uy, reach, p.laser_max_bounces)
-        if len(pts) > 2 and mz.seg_dist(pts, cum, me.x, me.y, cum[1], cum[-1])[0] < p.tank_radius + 14.0:
-            return False
-        for e in self.enemies.values():
-            px, py = self._predict(e, cd)
-            d = math.hypot(px - me.x, py - me.y)
-            if d < 45.0 or d > reach or e.shield:
-                continue
-            lat = abs((px - me.x) * uy - (py - me.y) * ux)
-            if lat > 8.0:
-                continue
-            radial = abs((px - me.x) * ux + (py - me.y) * uy)
-            if not mz.los(me.x, me.y, me.x + ux * radial, me.y + uy * radial):
-                continue
-            move_lat = abs(e.vx * -uy + e.vy * ux) * cd
-            if e.charge <= 0.0 and (move_lat > 12.0 or abs(e.omega) > 1.0):
-                continue
-            return True
-        return False
+        st = self.step
+        targets = [e for e in self.enemies.values() if not e.shield]
+        if not targets:
+            return None
+        best = None
+
+        def probe(k):
+            nonlocal best
+            ang = me.angle + k * st
+            pts = trace_laser_beam(me.x, me.y, ang, self.walls,
+                                   max_length=reach, max_bounces=p.laser_max_bounces).points
+            cum = _lengths(pts)
+            if len(cum) > 1 and mz.seg_dist(pts, cum, me.x, me.y, cum[1], cum[-1])[0] < p.tank_radius + 12.0:
+                return  # a reflected segment would come back onto us
+            wait = abs(k) * DT + p.laser_charge_duration + DT
+            for e in targets:
+                px, py = self._predict(e, wait)
+                d, _ = mz.seg_dist(pts, cum, px, py, 0.0, cum[-1])
+                sc = d + 0.25 * abs(k)
+                if best is None or sc < best[0]:
+                    best = (sc, k, d, abs(e.speed) > 40.0 and e.charge <= 0.0)
+
+        stepc = 3
+        for k0 in range(0, kmax + 1, stepc):
+            probe(k0)
+            if k0:
+                probe(-k0)
+        if best is None:
+            return None
+        kc = best[1]
+        for k in range(max(-kmax, kc - stepc + 1), min(kmax, kc + stepc - 1) + 1):
+            if abs(k - kc) >= stepc:
+                probe(k)
+        return best[1], best[2], best[3]
 
     # ---------------------------------------------------------------------- main
     def _decide(self, obs: Observation, me):
@@ -871,7 +909,7 @@ class Glm54FreeForAllBot(BaseBot):
             D = math.hypot(e.x - me.x, e.y - me.y)
             if near is None or D < near[0]:
                 near = (D, e)
-            if D < 680.0 and (near_los is None or D < near_los[0]) and mz.los(me.x, me.y, e.x, e.y):
+            if D < 680.0 and (near_los is None or D < near_los[0]) and not segment_hits_any_wall(me.x, me.y, e.x, e.y, self.walls):
                 near_los = (D, e)
         D_near, e_near = (near if near is not None else (1e9, None))
         combat = False
@@ -882,7 +920,7 @@ class Glm54FreeForAllBot(BaseBot):
             if self.final or (myc not in self.hazard and myc not in self.warning):
                 combat = True
                 D_near, e_near = near_los
-        obstacles = [(e.x, e.y, p.tank_radius) for e in self.enemies.values()]
+        obstacles = tuple(CircleTarget(e.id, e.x, e.y, p.tank_radius) for e in self.enemies.values())
         H = HORIZON
         if combat:
             self.mode = "duel" if self.final else "combat"
@@ -900,12 +938,14 @@ class Glm54FreeForAllBot(BaseBot):
                 nominal = self._pattern(me, aim_phi, ((HORIZON, int(sgn)),), HORIZON)
                 alts = [self._pattern(me, aim_phi, segs, HORIZON) for segs in _jinks(HORIZON)]
             else:
-                # never settle at a constant speed: a gun that leads our current speed is
-                # then always wrong (the rollouts still pick the phase that dodges the
-                # bullets in flight); the plain jinks remain available as alternatives
-                nominal = self._pattern(me, aim_phi, _osc_segs(me.speed, self._osc, HORIZON), HORIZON)
+                # the gear changes on a clock, not from the speed the tank happens to
+                # have: a plan rebuilt every frame from the current speed never leaves
+                # top speed (each frame it asks for one more frame there)
+                cyc = self.OSC_F + self.OSC_R
+                nominal = self._pattern(me, aim_phi, _cycle_segs(self.osc_k, self.OSC_F, self.OSC_R, HORIZON), HORIZON)
                 alts = [self._pattern(me, aim_phi, segs, HORIZON) for segs in _jinks(HORIZON)]
-                alts.insert(0, self._pattern(me, aim_phi, _osc_segs(me.speed, -self._osc, HORIZON), HORIZON))
+                alts.insert(0, self._pattern(me, aim_phi,
+                                            _cycle_segs((self.osc_k + cyc // 2) % cyc, self.OSC_F, self.OSC_R, HORIZON), HORIZON))
             nmv, ntn = nominal[0]
             cx = me.x + sgn * math.cos(aim_phi) * 60.0
             cy = me.y + sgn * math.sin(aim_phi) * 60.0
@@ -970,8 +1010,25 @@ class Glm54FreeForAllBot(BaseBot):
             if mv > 0 and abs(d) > 0.95:
                 mv = 0
         use = self._use_item(obs, me, real_cost, combat, D_near)
-        if (combat or pre) and not self.final and mv:
-            self._osc = mv  # the oscillation goes on from the manoeuvre actually flown
+        lz = None
+        if "laser" in _item_id(me.held_item).lower():
+            use = False
+            if real_cost <= self.LZ_RISK:
+                lz = self._laser_plan(me, 10 if combat else self.LZ_TURN)
+            if lz is not None:
+                k, d, fast = lz
+                self._dbg["lz"] = [k, round(d)]
+                if d < (self.LZ_D_FAST if fast else self.LZ_D):
+                    if k == 0:
+                        # the beam is on a target right now: nothing dodges it
+                        use = True
+                        fire = False
+                    elif not fire:
+                        # bring the hull onto the beam (no bullet threatens us at
+                        # real_cost <= LZ_RISK, so the turn is affordable)
+                        tn = 1 if k > 0 else -1
+        if combat and not self.final:
+            self.osc_k = (self.osc_k + 1) % (self.OSC_F + self.OSC_R)
         self._dbg.update({"mode": self.mode, "combat": combat, "pre": pre, "D": round(D_near),
                           "real": round(real_cost), "nthr": len(threats)})
         return Action(move=mv, turn=tn, fire=fire, use_item=use)  # type: ignore[arg-type]
