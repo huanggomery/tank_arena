@@ -69,7 +69,7 @@ class GameParams:
     laser_max_length_cells: float = 12.0
     laser_max_bounces: int = 5
     laser_flash_duration: float = 0.25
-    laser_charge_duration: float = 0.15
+    laser_charge_duration: float = 0.21
 
     # --- Mode: Free-For-All ---
     default_mode_id: str = 'free_for_all'
