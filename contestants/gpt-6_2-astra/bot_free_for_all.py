@@ -10,6 +10,7 @@ from typing import Any
 from arena_physics import CircleTarget, trace_laser_beam, trace_muzzle_spawn
 from ffa_geometry import Arena, Flight
 from game_params import DEFAULT_PARAMS, GameParams
+from laser_tactics import LaserAim, LaserSegment, charge_frames
 from shared import wrap_angle
 from tank_arena_sdk import Action, BaseBot, Observation
 
@@ -168,7 +169,7 @@ class Gpt62AstraFreeForAllBot(BaseBot):
                     cost += 1.5 * max(0.0, facing) + 1.15 * crowd
                 return cost
 
-            pursuit = min(enemies, key=approach)
+            pursuit = min([t for t in enemies if not t.invuln] or enemies, key=approach)
             best = arena.cell(pursuit.x, pursuit.y)
             point = (pursuit.x, pursuit.y)
             priority = costs[best] - 0.35
@@ -180,13 +181,18 @@ class Gpt62AstraFreeForAllBot(BaseBot):
                 priority = costs[best] + 1.9
             held = me.held_item.id if me.held_item else None
             busy = len(enemies) >= 3
-            item_bonus = {"shield": 6.5 if busy else 3.4, "laser": 6.4 if busy else 3.1, "shotgun": 1.8}
+            # 对手在蓄力期间可移动超过一个车身时，少为激光绕路；多人近战优先保留护盾。
+            travel = (1 + charge_frames(p.laser_charge_duration, p.dt)) * p.dt * p.forward_speed
+            laser_value = (6.4 if busy else 3.1) * min(1.0, 2 * p.tank_radius / max(1.0, travel))
+            item_bonus = {"shield": 6.5 if busy else 3.4, "laser": laser_value, "shotgun": 1.8}
             for power in obs.powerups:
                 i = arena.cell(power.x, power.y)
                 if i in self.danger or i in self.warning:
                     continue
                 value = costs[i] - item_bonus.get(power.item_type, 0.0)
                 if held is not None:
+                    if item_bonus.get(held, 0.0) >= item_bonus.get(power.item_type, 0.0):
+                        continue
                     value += item_bonus.get(held, 0.0) + 0.4
                 if value < priority and costs[i] < 9:
                     best, point, priority = i, (power.x, power.y), value
@@ -306,6 +312,8 @@ class Gpt62AstraFreeForAllBot(BaseBot):
         for enemy in enemies:
             if perf_counter() >= deadline:
                 break
+            if enemy.invuln or (laser and any(b.id == "shield" and b.stacks > 0 for b in enemy.buffs)):
+                continue
             dist = hypot(enemy.x - me.x, enemy.y - me.y)
             if dist > (arena.size * self.params.laser_max_length_cells if laser else 395):
                 continue
@@ -313,7 +321,7 @@ class Gpt62AstraFreeForAllBot(BaseBot):
             if not direct and (abs(enemy.speed) < 60 or dist > 195):
                 continue
             if laser:
-                tx, ty = arena.predict(enemy, self.params.laser_charge_duration)
+                tx, ty = arena.predict(enemy, laser.duration)
             else:
                 _, tx, ty = self._intercept(me.x, me.y, enemy, speed)
             if not arena.clear(me.x, me.y, tx, ty):
@@ -326,8 +334,15 @@ class Gpt62AstraFreeForAllBot(BaseBot):
             # 对手正穿过门口时提前转向预计暴露的位置，已露出的目标优先。
             score = dist + 75 * abs(diff) + 100 * (shielded or enemy.invuln) + (0 if direct else 65)
             candidates.append((score, enemy, angle, dist))
-        if candidates or self.escape or self.rally:
-            return min(candidates, key=lambda row: row[0], default=None)
+        if candidates:
+            score, enemy, angle, dist = min(candidates, key=lambda row: row[0])
+            if laser:
+                tx, ty = laser.aim_point(enemy, deadline)
+                if arena.clear(me.x, me.y, tx, ty):
+                    angle = atan2(ty - me.y, tx - me.x)
+            return score, enemy, angle, dist
+        if self.escape or self.rally:
+            return None
         # 只采用顺手可打的反射角，保留原有的出门时机与接敌速度。
         if laser or me.ammo > 2:
             for enemy in enemies:
@@ -335,7 +350,7 @@ class Gpt62AstraFreeForAllBot(BaseBot):
                     break
                 if enemy.invuln or (enemy.x - me.x) ** 2 + (enemy.y - me.y) ** 2 > 190 ** 2:
                     continue
-                bank = arena.bank(me, enemy, speed, self.params.laser_charge_duration if laser else 0.0)
+                bank = arena.bank(me, enemy, speed, laser, deadline)
                 if bank:
                     score, angle, dist = bank
                     turn = abs(wrap_angle(angle - me.angle))
@@ -428,12 +443,33 @@ class Gpt62AstraFreeForAllBot(BaseBot):
         # 对准路点或目标后会停止转向。把剩余转角传给避让预测，避免把一次微调当成持续转弯。
         return (move, turn), max(1, round(abs(diff) / turn_step))
 
-    def _incoming(self, obs, me, enemies, deadline, speed):
+    def _incoming(self, obs, me, enemies, deadline, speed, laser):
         arena, p = self.arena, self.params
         threats = []
+        beams = []
         previews = []
         nearby = []
+        complete = True
         margin = p.bullet_hit_radius + 4.0
+        for foe in enemies:
+            weapon = foe.active_weapon
+            charging = weapon and weapon.id == "laser" and weapon.charge_timer > 0
+            if not charging and not (foe.held_item and foe.held_item.id == "laser"):
+                continue
+            frames = (charge_frames(weapon.charge_timer, p.dt) if charging else
+                      1 + charge_frames(p.laser_charge_duration, p.dt))
+            when = frames * p.dt
+            if when > FLIGHT_HORIZON:
+                continue
+            path = trace_laser_beam(foe.x, foe.y, foe.angle, arena.walls, (),
+                                    arena.size * p.laser_max_length_cells, p.laser_max_bounces)
+            reach = p.tank_radius + 4 + (max(p.forward_speed, p.backward_speed) * when if charging else 0)
+            for a, b in zip(path.points, path.points[1:]):
+                segment = LaserSegment(when, *a, *b)
+                gap, _, _ = segment.closest(me.x, me.y)
+                if gap <= reach * reach:
+                    # 已锁定的每一段都参与避让；未按键的指向只参与预判和停驻安全检查。
+                    (beams if charging else previews).append((segment, when, gap, when))
         for b in obs.bullets:
             if b.owner_id == me.id and not p.self_damage_enabled:
                 continue
@@ -447,6 +483,7 @@ class Gpt62AstraFreeForAllBot(BaseBot):
         nearby.sort(key=lambda row: row[0])
         for _, horizon, b in nearby:
             if perf_counter() >= deadline - EVASION_RESERVE:
+                complete = False
                 break
             own = b.owner_id == me.id
             grace = max(0.0, p.self_damage_grace - b.age) if own and b.bounces_left == p.bullet_max_bounces else 0.0
@@ -456,30 +493,15 @@ class Gpt62AstraFreeForAllBot(BaseBot):
                 if leg.can_reach(start, horizon, me.x, me.y, p.forward_speed, margin + 3):
                     gap, time = leg.clearance(start, horizon, me.x, me.y)
                     threats.append((leg, start, gap, time))
-        for enemy in enemies:
-            if perf_counter() >= deadline:
-                break
-            weapon = enemy.active_weapon
-            charging = weapon and weapon.id == "laser" and 0 < weapon.charge_timer < LOOKAHEAD
-            armed = enemy.held_item and enemy.held_item.id == "laser"
-            if not charging and (not armed or threats):
-                continue
-            # 激光在蓄力结束时同时扫过所有折线。将扫过时间压到远小于一帧。
-            beam_speed = 1e6
-            charge = weapon.charge_timer if charging else p.laser_charge_duration + p.dt
-            beam = trace_laser_beam(enemy.x, enemy.y, enemy.angle, arena.walls, (),
-                                    arena.size * p.laser_max_length_cells, p.laser_max_bounces)
-            for delayed in arena.segments(beam.points, beam_speed, charge):
-                if delayed.can_reach(0.0, LOOKAHEAD, me.x, me.y, p.forward_speed, margin):
-                    gap, time = delayed.clearance(0.0, LOOKAHEAD, me.x, me.y)
-                    # 持有激光时只提前避让已指向自己的光路，蓄力后按完整扫射范围处理。
-                    if not charging and (gap > (p.tank_radius + 4.0) ** 2 or threats):
-                        continue
-                    threats.append((delayed, 0.0, gap, time))
         # 预判可能从侧面进入的近距离对手。先处理真实轨迹，预判只用于仍可安全执行的动作。
         for foe in enemies:
-            if self.escape or perf_counter() >= deadline - EVASION_RESERVE:
+            if self.escape:
                 break
+            if perf_counter() >= deadline - EVASION_RESERVE:
+                complete = False
+                break
+            if foe.active_weapon and foe.active_weapon.id == "laser" and foe.active_weapon.charge_timer > 0:
+                continue
             if hypot(foe.x - me.x, foe.y - me.y) > 215:
                 continue
             dx, dy = me.x - foe.x, me.y - foe.y
@@ -495,7 +517,25 @@ class Gpt62AstraFreeForAllBot(BaseBot):
                     if projected.can_reach(delay, LOOKAHEAD, me.x, me.y, p.forward_speed, margin):
                         previews.append((projected, delay, gap, when))
         threats.sort(key=lambda row: row[2] * 0.00024 + row[3])
-        return threats[:18], previews
+        # 停驻时再留两帧起步余量，检查截断前的全部来弹和对方已瞄准的近射。
+        lock_safe = bool(laser and complete and laser.duration + 2 * p.dt <= FLIGHT_HORIZON
+                         and self._safe_to_stop(me, laser.duration + 2 * p.dt, threats + beams + previews))
+        return beams + threats[:18], previews, lock_safe
+
+    def _safe_to_stop(self, me, until, threats):
+        for leg, grace, _, _ in threats:
+            if grace > until or leg.start > until:
+                continue
+            if isinstance(leg, LaserSegment):
+                gap, x, y = leg.closest(me.x, me.y)
+                radius = self.params.tank_radius
+            else:
+                gap, when = leg.clearance(grace, until, me.x, me.y)
+                x, y = leg.x + leg.vx * (when - leg.start), leg.y + leg.vy * (when - leg.start)
+                radius = self.params.bullet_hit_radius
+            if gap <= (radius + 2) ** 2 and self.arena.clear(x, y, me.x, me.y):
+                return False
+        return True
 
     def _evaluate(self, pose, action, threats, obstacles, follow=None, turn_frames=15):
         """以实际帧长推进惯性和碰撞，每三帧内用相对运动求最近点。"""
@@ -517,14 +557,21 @@ class Gpt62AstraFreeForAllBot(BaseBot):
             end = t + 3 * p.dt
             vx, vy = (nx - x) / (end - t), (ny - y) / (end - t)
             for leg, grace, _, _ in threats:
-                if leg.end < t or leg.start > end or grace > end:
+                if leg.end < t - 1e-9 or leg.start > end + 1e-9 or grace > end + 1e-9:
                     continue
-                start = max(t, grace)
-                gap, when = leg.clearance(start, end, x + vx * (start - t), y + vy * (start - t), vx, vy)
-                if gap < clearance and gap < (p.bullet_hit_radius + 9.0) ** 2:
+                if isinstance(leg, LaserSegment):
+                    when = leg.start
+                    tx, ty = x + vx * (when - t), y + vy * (when - t)
+                    gap, bx, by = leg.closest(tx, ty)
+                    # 将光束净距换算到与子弹相同的评分刻度，激光命中半径仅为车身半径。
+                    gap *= (p.bullet_hit_radius / p.tank_radius) ** 2
+                else:
+                    start = max(t, grace)
+                    gap, when = leg.clearance(start, end, x + vx * (start - t), y + vy * (start - t), vx, vy)
                     tx, ty = x + vx * (when - t), y + vy * (when - t)
                     bx = leg.x + leg.vx * (when - leg.start)
                     by = leg.y + leg.vy * (when - leg.start)
+                if gap < clearance and gap < (p.bullet_hit_radius + 9.0) ** 2:
                     if arena.clear(bx, by, tx, ty):
                         clearance = gap
                         if gap < (p.bullet_hit_radius + 1.5) ** 2:
@@ -577,18 +624,6 @@ class Gpt62AstraFreeForAllBot(BaseBot):
                     if score > best:
                         best, chosen, hit = score, candidate, result[1]
         return chosen, hit
-
-    def _laser(self, me, enemies):
-        p, arena = self.params, self.arena
-        # 同一条光路可多次穿过自身，必须检查所有反射段，不能只看首个命中。
-        targets = [CircleTarget(me.id, me.x, me.y, p.tank_radius + 2)]
-        targets.extend(CircleTarget(t.id, *arena.predict(t, p.laser_charge_duration), p.tank_radius - 2)
-                       for t in enemies if not t.invuln)
-        beam = trace_laser_beam(me.x, me.y, me.angle, arena.walls, tuple(targets),
-                                arena.size * p.laser_max_length_cells, p.laser_max_bounces)
-        if p.self_damage_enabled and any(h.target_id == me.id and h.segment_index for h in beam.hits):
-            return False
-        return any(h.target_id != me.id for h in beam.hits)
 
     def _intercept(self, x, y, enemy, speed):
         """用预测位置重新估计飞行时间，减少迎面接近和横穿路口时的提前量误差。"""
@@ -678,7 +713,11 @@ class Gpt62AstraFreeForAllBot(BaseBot):
             self.progress = None
         held = me.held_item.id if me.held_item else None
         speed = p.bullet_speed * (p.ffa_final_showdown_bullet_speed_mult if obs.final_showdown else 1.0)
-        visible = self._visible(me, enemies, speed, held == "laser", deadline - EVASION_RESERVE)
+        laser = LaserAim(arena, me, enemies) if held == "laser" and not (self.escape or self.rally) else None
+        visible = self._visible(me, enemies, speed, laser, deadline - EVASION_RESERVE)
+        if laser and visible is None:
+            # 护盾或掩体挡住激光时，仍允许用普通弹破盾和压制。
+            visible = self._visible(me, enemies, speed, None, deadline - EVASION_RESERVE)
         covered = None
         # 六名以上对手仍存活时，继续抢占路口，保留移动中顺手可打的反弹。
         if visible is None and held != "laser" and len(enemies) <= 5:
@@ -692,7 +731,7 @@ class Gpt62AstraFreeForAllBot(BaseBot):
             # 镜像角以当前射位为起点；转炮时减速，遇到来弹仍由后续避让接管。
             action = (0, action[1])
         obstacles = arena.obstacles(me, enemies, p.tank_min_separation + p.forward_speed * FLIGHT_HORIZON)
-        threats, previews = self._incoming(obs, me, enemies, deadline, speed)
+        threats, previews, lock_safe = self._incoming(obs, me, enemies, deadline, speed, laser)
         (move, turn), hit = self._maneuver(me, action, waypoint, threats, obstacles, deadline, turn_frames)
         if previews and (move, turn) == action and hit == inf and perf_counter() < deadline:
             # 已经开始的实际避让优先。仅在原动作仍安全时，用预判射线打破动作平局。
@@ -712,12 +751,10 @@ class Gpt62AstraFreeForAllBot(BaseBot):
             _, foe, _, distance = visible
             bearing = atan2(me.y - foe.y, me.x - foe.x)
             shield |= distance < 140 and abs(wrap_angle(bearing - foe.angle)) < 0.32
-        if (held == "laser" and not (self.escape or self.rally) and hit > 0.36
-                and perf_counter() < deadline and self._laser(me, enemies)):
-            # 穿透和折返能打到主目标之外的对手，按当前实际光路和蓄力安全性决定是否释放。
-            locked = self._evaluate((me.x, me.y, me.angle, 0.0), (0, 0), threats, obstacles) if threats else None
-            if locked is None or locked[1] > p.laser_charge_duration + p.dt:
-                return Action(use_item=True)
+        # 整局倒计时也约束蓄力，最后不足一次结算窗口时继续移动或使用普通弹。
+        if (lock_safe and obs.match.time_left + 1e-9 >= laser.duration
+                and perf_counter() < deadline and laser.can_fire(deadline)):
+            return Action(use_item=True)
         if visible is None or perf_counter() >= deadline:
             return Action(move=move, turn=turn, use_item=shield)
         _, enemy, aim, dist = visible

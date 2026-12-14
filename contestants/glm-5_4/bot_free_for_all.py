@@ -26,6 +26,10 @@ Design overview
 * Shots are only taken when the bullet path intersects the target's predicted
   position and the bullet cannot come back onto our own predicted trajectory
   (1 HP, self damage enabled).
+* The laser stands still for a whole charge, during which the target may brake,
+  turn or back away: it is fired only along a beam that covers every position the
+  target can reach by the time it fires, and only where nothing in flight would
+  pass the spot we have to stand on.
 * Navigation keeps a stand-off distance: kite away when an enemy is close
   without a firing line, hunt to ~340 px otherwise, grab power-ups while the
   nearest enemy is at least ~300 px away, and leave the poison zone early.
@@ -77,6 +81,29 @@ def _cycle_segs(k: int, f: int, r: int, H: int):
         k = (k + n) % (f + r)
         left -= n
     return segs
+
+
+_REACH = ((1, 0), (-1, 0), (0, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+
+def _beam_dist(pts, px: float, py: float) -> float:
+    """Distance from a point to a poly-line traced by the kernel."""
+    best = 1e18
+    x1, y1 = pts[0]
+    for i in range(1, len(pts)):
+        x2, y2 = pts[i]
+        dx = x2 - x1
+        dy = y2 - y1
+        t = ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        d = math.hypot(px - x1 - dx * t, py - y1 - dy * t)
+        if d < best:
+            best = d
+        x1, y1 = x2, y2
+    return best
 
 
 def _item_id(obj) -> str:
@@ -147,10 +174,12 @@ class Glm54FreeForAllBot(BaseBot):
     SHIELD_HIT = 150.0  # shield used when the cost of the bullets about to hit exceeds this
     PRE_D = 300.0  # no firing line, enemy closer than this: hull held on it while backing off
     TURN_W = 0.5  # weight of the extra lead error allowed for a target that is turning
-    LZ_RISK = 50.0  # a laser's 0.15 s stand-still is not paid while bullets threaten us
+    LZ_RISK = 50.0  # the laser's charge-long stand-still is not paid where bullets in flight would pass
+    LZ_NEAR = 150.0  # ... nor in front of an enemy with a firing line this close
     LZ_TURN = 30  # frames of turning accepted to bring the hull onto a laser solution (duel: 10)
-    LZ_D = 9.0  # beam must pass this close to the predicted target position (fast target: 4)
-    LZ_D_FAST = 4.0
+    LZ_SURE = 12.0  # the beam stays this close to every position the target can reach by the fire frame
+    LZ_EXPIRE = 1.5  # held item about to lapse (s): a long shot beats losing it
+    LZ_GAMBLE = 16.0
     ITEM_D = 300.0  # items are fetched only while the nearest enemy is at least this far
     OSC_F = 12  # duel gear cycle: frames of forward gear, then OSC_R frames of reverse
     OSC_R = 16
@@ -181,6 +210,7 @@ class Glm54FreeForAllBot(BaseBot):
         self.dist_c = None
         self.dist_c_sig = None
         self.step = 3.4 * DT
+        self.lz_frames = 13
         self.last_shot_tick = -10 ** 9
         self._errors = 0
         self._dbg = None
@@ -192,6 +222,8 @@ class Glm54FreeForAllBot(BaseBot):
         self.maze = Maze(cols, rows, float(map_info.get("cell_size", self.params.cell_size)))
         self._reset()
         self.step = self.params.turn_speed * DT
+        # frames the tank stands still when it triggers a laser (ceil of the charge time)
+        self.lz_frames = int(math.ceil(self.params.laser_charge_duration / DT - 1e-6))
         # Full collections scan the whole (engine) heap and can exceed the step budget;
         # the bot creates no reference cycles, so collect far less often.
         try:
@@ -557,7 +589,7 @@ class Glm54FreeForAllBot(BaseBot):
             charging = e.charge > 0.0 and "laser" in _item_id(e.weapon).lower()
             if not charging and "laser" not in _item_id(e.held).lower():
                 continue
-            kc = int(e.charge / DT + 0.5) if charging else 12
+            kc = int(e.charge / DT + 0.5) if charging else self.lz_frames + 3
             if kc < 1:
                 kc = 1
             pts = trace_laser_beam(e.x, e.y, e.angle, self.walls,
@@ -754,7 +786,8 @@ class Glm54FreeForAllBot(BaseBot):
             if e.speed < 25.0 and abs(e.omega) < 0.3:
                 margin *= 0.5
             if e.charge > 0.0:
-                margin *= 0.4
+                # frozen for the rest of its own charge: nearly a sitting target
+                margin *= 0.25 if t < e.charge else 0.4
             if shotgun:
                 margin = max(1.0, margin - 9.0)
             if final:
@@ -849,22 +882,60 @@ class Glm54FreeForAllBot(BaseBot):
             return combat and D_near < 520.0
         return False  # the laser is fired by _laser_plan, not here
 
+    def _laser_safe(self, me, tp, e_near, D_near: float) -> bool:
+        """The laser freezes us for ``lz_frames`` frames and we then start from rest:
+        no bullet in flight may pass the spot we stand on, and no enemy with a
+        firing line may be close enough to shoot at a sitting target."""
+        if any("shield" in _item_id(b).lower() for b in (me.buffs or ())):
+            return True
+        if self._hit_cost([(me.x, me.y)] * (self.lz_frames + 8), tp) > self.LZ_RISK:
+            return False
+        return e_near is None or D_near >= self.LZ_NEAR or e_near.charge > 0.0
+
+    def _reach(self, e: _Enemy, n: int):
+        """Per manoeuvre of ``_REACH``, the enemy's position after each of the next
+        ``n`` frames (engine kinematics, walls included).  An enemy charging its own
+        laser stands still until that charge completes and then starts from rest."""
+        x, y, a, v = e.x, e.y, e.angle, e.speed
+        kstep = step_tank_kinematics_inertial
+        walls = self.walls
+        aw = self.maze.w
+        ah = self.maze.h
+        kf = 0
+        if e.charge > 0.0:
+            kf = min(n, int(e.charge / DT + 0.5))
+            v = 0.0
+        out = []
+        for mv, tn in _REACH:
+            row = [(x, y)] * kf
+            xx, yy, aa, vv = x, y, a, v
+            for _ in range(n - kf):
+                xx, yy, aa, vv = kstep(xx, yy, aa, vv, mv, tn, walls, aw, ah, DT)
+                row.append((xx, yy))
+            out.append(row)
+        return out
+
     def _laser_plan(self, me, kmax: int):
         """Laser solution on the hull's turn grid, straight or off a wall.
 
         In ``kmax`` frames of turning the hull can only take the angles
         ``me.angle + k * step``.  The beam is traced for a coarse sweep of those
-        angles and for every grid angle around the best one; each beam is measured
-        against the enemies' predicted positions at the moment it would fire.
-        Returns ``(k, dist, fast)`` for the closest solution, or None.
+        angles and for every grid angle around the best one.  Each beam is measured
+        against the positions every enemy can reach by the frame the charge
+        completes (the target has that whole time to brake, turn or back away, so
+        aiming at one predicted point misses whoever does): ``dmax`` is the
+        greatest of those distances for the enemy the beam covers best.
+        Returns ``(k, dmax)`` for the best beam, or None.
         """
         mz = self.maze
         p = self.params
         reach = p.laser_max_length_cells * p.cell_size
         st = self.step
+        n0 = self.lz_frames
         targets = [e for e in self.enemies.values() if not e.shield]
         if not targets:
             return None
+        sets = [(self._reach(e, n0 + kmax), e) for e in targets]
         best = None
 
         def probe(k):
@@ -875,13 +946,21 @@ class Glm54FreeForAllBot(BaseBot):
             cum = _lengths(pts)
             if len(cum) > 1 and mz.seg_dist(pts, cum, me.x, me.y, cum[1], cum[-1])[0] < p.tank_radius + 12.0:
                 return  # a reflected segment would come back onto us
-            wait = abs(k) * DT + p.laser_charge_duration + DT
-            for e in targets:
-                px, py = self._predict(e, wait)
-                d, _ = mz.seg_dist(pts, cum, px, py, 0.0, cum[-1])
-                sc = d + 0.25 * abs(k)
+            n = n0 + abs(k)
+            far = p.forward_speed * n * DT + 48.0  # nothing the enemy can reach scores from farther
+            for rows, e in sets:
+                if _beam_dist(pts, e.x, e.y) > far:
+                    continue  # no reachable position lies anywhere near the beam
+                dmax = 0.0
+                for row in rows:
+                    d = _beam_dist(pts, *row[n - 1])
+                    if d > dmax:
+                        dmax = d
+                        if dmax > 48.0:
+                            break
+                sc = dmax + 0.25 * abs(k) + 0.01 * math.hypot(e.x - me.x, e.y - me.y)
                 if best is None or sc < best[0]:
-                    best = (sc, k, d, abs(e.speed) > 40.0 and e.charge <= 0.0)
+                    best = (sc, k, dmax)
 
         stepc = 3
         for k0 in range(0, kmax + 1, stepc):
@@ -894,7 +973,7 @@ class Glm54FreeForAllBot(BaseBot):
         for k in range(max(-kmax, kc - stepc + 1), min(kmax, kc + stepc - 1) + 1):
             if abs(k - kc) >= stepc:
                 probe(k)
-        return best[1], best[2], best[3]
+        return best[1], best[2]
 
     # ---------------------------------------------------------------------- main
     def _decide(self, obs: Observation, me):
@@ -1013,19 +1092,24 @@ class Glm54FreeForAllBot(BaseBot):
         lz = None
         if "laser" in _item_id(me.held_item).lower():
             use = False
-            if real_cost <= self.LZ_RISK:
+            lim = self.LZ_SURE
+            if float(getattr(me.held_item, "remaining_time", 99.0) or 99.0) < self.LZ_EXPIRE:
+                lim = self.LZ_GAMBLE  # about to lapse: a long shot now beats an item never used
+            safe = self._laser_safe(me, tp, e_near if combat else None, D_near)
+            self._dbg["lzs"] = int(safe)
+            if safe:
                 lz = self._laser_plan(me, 10 if combat else self.LZ_TURN)
             if lz is not None:
-                k, d, fast = lz
-                self._dbg["lz"] = [k, round(d)]
-                if d < (self.LZ_D_FAST if fast else self.LZ_D):
+                k, dmax = lz
+                self._dbg["lz"] = [k, round(dmax, 1)]
+                if dmax <= lim:
                     if k == 0:
-                        # the beam is on a target right now: nothing dodges it
+                        # the beam covers the target whatever it does until it fires
                         use = True
                         fire = False
                     elif not fire:
-                        # bring the hull onto the beam (no bullet threatens us at
-                        # real_cost <= LZ_RISK, so the turn is affordable)
+                        # bring the hull onto the beam (no bullet threatens the spot we
+                        # stand on, so the turn is affordable)
                         tn = 1 if k > 0 else -1
         if combat and not self.final:
             self.osc_k = (self.osc_k + 1) % (self.OSC_F + self.OSC_R)

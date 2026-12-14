@@ -170,7 +170,7 @@ class Arena:
             x, y = nx, ny
         return x, y
 
-    def bank(self, me, enemy, speed, charge):
+    def bank(self, me, enemy, speed, laser, deadline):
         """展开一次镜面反射；只有镜像直线打在正确墙面且第二段畅通时才入选。"""
         if not self.grid_aligned:
             return None
@@ -183,16 +183,20 @@ class Arena:
                 other = enemy.x if axis == 1 else enemy.y
                 if (own - wall) * (other - wall) <= 0 or abs(own - wall) > 122:
                     continue
-                length = 0.0
-                tx, ty = enemy.x, enemy.y
-                for _ in range(2):
-                    mx, my = (2 * wall - tx, ty) if axis == 1 else (tx, 2 * wall - ty)
-                    length = hypot(mx - me.x, my - me.y)
-                    delay = charge or max(0.0, (length - self.params.barrel_length) / speed)
-                    tx, ty = self.predict(enemy, min(0.85, delay))
+                if laser:
+                    # 对每面墙镜像射手，从反射段的方向比较目标机动造成的横向偏移。
+                    origin = (2 * wall - me.x, me.y) if axis == 1 else (me.x, 2 * wall - me.y)
+                    tx, ty = laser.aim_point(enemy, deadline, origin)
+                else:
+                    tx, ty = enemy.x, enemy.y
+                    for _ in range(2):
+                        mx, my = (2 * wall - tx, ty) if axis == 1 else (tx, 2 * wall - ty)
+                        length = hypot(mx - me.x, my - me.y)
+                        delay = max(0.0, (length - self.params.barrel_length) / speed)
+                        tx, ty = self.predict(enemy, min(0.85, delay))
                 mx, my = (2 * wall - tx, ty) if axis == 1 else (tx, 2 * wall - ty)
                 length = hypot(mx - me.x, my - me.y)
-                if length < 40 or length > (425 if charge else 310):
+                if length < 40 or length > (425 if laser else 310):
                     continue
                 ux, uy = (mx - me.x) / length, (my - me.y) / length
                 angle = atan2(uy, ux)
