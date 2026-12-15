@@ -6,7 +6,7 @@ from math import atan2, ceil, cos, hypot, radians, sin
 from time import perf_counter
 
 from arena_physics import (
-    CircleTarget, compile_walls, segment_hits_any_wall, step_bullet_ccd,
+    CircleTarget, closest_point_on_segment, compile_walls, segment_hits_any_wall, step_bullet_ccd,
     step_tank_kinematics_inertial, trace_laser_beam, trace_muzzle_spawn,
     world_to_cell,
 )
@@ -25,6 +25,9 @@ def _evasion_plans():
             options.append((m, t, 27, m, 0))
     for m in (1, -1):
         for t in (-1, 1):
+            options.append((m, t, 6, m, -t))
+            options.append((m, t, 12, -m, t))
+            options.append((m, 0, 6, -m, t))
             options.append((m, t, 15, m, -t))
             options.append((m, t, 15, -m, -t))
             options.append((m, 0, 9, m, t))
@@ -73,6 +76,7 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                     self.graph[nxt].append((i, j))
         self.speed = p.bullet_speed * (p.ffa_final_showdown_bullet_speed_mult if self.stage else 1)
         self.da = p.dt * p.turn_speed
+        self.beam_window = int(p.laser_charge_duration/(3*p.dt))
         self.spread = radians(p.shotgun_spread_angle_deg) / 2
         self.route_key = None
         self.bank = None
@@ -145,7 +149,8 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                     k = self._cell(item.x, item.y)
                     if k not in dist or k in self.danger:
                         continue
-                    bonus = {"shield": 6, "laser": 3, "shotgun": 2}.get(item.item_type, 0)
+                    # 隔墙相持时优先争取能打破僵局的道具，避免两车同时冲向窄口。
+                    bonus = {"shield": 9, "laser": 8, "shotgun": 2}.get(item.item_type, 0)
                     if self.held == "shield" or (self.held and item.item_type != "shield"):
                         continue
                     value = 1.35 * dist[k] - bonus
@@ -217,14 +222,40 @@ class Gpt63AstraFreeForAllBot(BaseBot):
         return trace_laser_beam(x, y, a, self.walls, targets,
                                 self.size*p.laser_max_length_cells, p.laser_max_bounces)
 
+    def _laser_aim(self, enemy, windows):
+        """枚举可转到的折射角。能立即命中时，还需保证整个停驻期安全。"""
+        p = self.params
+        charge = ceil(p.laser_charge_duration / p.dt)
+        targets = (CircleTarget(self.me.id, self.x, self.y, p.tank_radius+1),
+                   CircleTarget(enemy.id, *self.future, p.tank_radius-1))
+        for step in range(13):
+            if perf_counter() > self.deadline:
+                break
+            for offset in ((-step, step) if step else (0,)):
+                a = self.angle + offset*self.da
+                beam = self._laser(self.x, self.y, a, targets)
+                if not any(h.target_id == enemy.id for h in beam.hits):
+                    continue
+                if any(h.target_id == self.me.id and h.segment_index for h in beam.hits):
+                    continue
+                if step:
+                    return a, False
+                # 只拒绝会穿过停车位置的弹道，侧面安全掠过的弹丸可以忽略。
+                for shots in windows[:ceil((charge+2)/3)]:
+                    for x, y, dx, dy, _, _, radius in shots:
+                        u, v = self.x-x, self.y-y
+                        h = min(1., max(0., (u*dx+v*dy) / max(dx*dx+dy*dy, 1e-9)))
+                        if hypot(u-h*dx, v-h*dy) < radius+2:
+                            return None, False
+                return a, True
+        return None, False
+
     def _threats(self, obs, enemies):
         """将每条原生弹道按时间切片，同一时间窗内保留所有反弹段。"""
         p = self.params
         dt = p.dt
         x, y = self.x, self.y
         windows = [[] for _ in range(HORIZON // 3)]
-        first = HORIZON + 1
-        shield = False
         for b in obs.bullets:
             if b.age < 0.065:
                 self.last_fire[b.owner_id] = obs.match.elapsed - b.age
@@ -255,10 +286,11 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                         # 未反弹的自弹离开车身的速度更快，无需为它改变刚选好的动作。
                         if b.owner_id == self.me.id and t == 0 and b.bounces_left == p.bullet_max_bounces:
                             continue
-                        windows[i].append((a, c, dx, dy, 1/max(1e-9, dx*dx+dy*dy), p.bullet_hit_radius))
-                        first = min(first, 3*i+1)
-                        if i == 0:
-                            shield = True
+                        # 记录这段弹道在三帧窗口里的起止时刻。反射前后的两段
+                        # 只占各自的一部分时间，不能都按三帧全程与车辆求交。
+                        start = min(1., (lo/dt - 3*i + 0.5) / 3)
+                        span = min(1., (hi/dt - 3*i + 0.5) / 3) - start
+                        windows[i].append((a, c, dx, dy, start, span, p.bullet_hit_radius))
                 t = end
         for e in enemies:
             weapon = e.active_weapon
@@ -266,19 +298,34 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                 continue
             beam = self._laser(e.x, e.y, e.angle)
             k = ceil(weapon.charge_timer / dt)
-            # 兼容蓄力结束帧与移动结算顺序的一帧差异。
-            for i in range(max(0, (k-2)//3), min(len(windows), k//3+1)):
+            # 瞬时光束只检查蓄力完成时的车身位置。
+            if 0 < k <= HORIZON:
+                i = (k-1)//3
                 for (a, c), (u, v) in zip(beam.points, beam.points[1:]):
+                    qx, qy = closest_point_on_segment(x, y, a, c, u, v)
+                    if hypot(qx-x, qy-y) > p.tank_radius + p.forward_speed*k*dt + 3:
+                        continue
                     dx, dy = u-a, v-c
-                    windows[i].append((a, c, dx, dy, 1/max(1e-9,dx*dx+dy*dy), p.tank_radius))
-                    first = min(first, k)
-                    if i == 0:
-                        shield = True
-        return windows, first, shield
+                    windows[i].append((a, c, dx, dy, (k-3*i)/3, 0., p.tank_radius))
+        return windows
+
+    def _laser_warning(self, enemy):
+        """对手持有激光时，提前检查当前朝向及相邻角度的反射段。"""
+        p = self.params
+        horizon = ceil(p.laser_charge_duration / p.dt)
+        lines = []
+        for step in (0, -1, 1, -2, 2):
+            beam = self._laser(enemy.x, enemy.y, enemy.angle + self.da*step)
+            for (a, b), (u, v) in zip(beam.points, beam.points[1:]):
+                x, y = closest_point_on_segment(self.x, self.y, a, b, u, v)
+                if hypot(x-self.x, y-self.y) > 27 + (horizon+abs(step))*p.dt*p.forward_speed:
+                    continue
+                dx, dy = u-a, v-b
+                lines.append((a, b, dx, dy, 1/max(1e-9, dx*dx+dy*dy), 1.6/(1+abs(step))))
+        return lines
 
     def _dodge(self, windows, move, turn, heading):
         """搜索不同油门、转弯长度的轨迹。危险无解时优先推迟首次命中。"""
-        p = self.params
         args = self.motion
         best, choice = 1e9, (move, turn)
         # 先评估上一帧逃生路线的后缀，避免反复换向导致计划一直无法执行。
@@ -288,13 +335,14 @@ class Gpt63AstraFreeForAllBot(BaseBot):
         options.extend(EVASION_PLANS)
         prefixes = {}
         for num, (m, t, limit, then, rot2) in enumerate(options):
-            if num >= 17 and best < 12:
+            if num >= 17 and best < 17:
                 break
             x, y, a, s = self.pose
             # 同一油门与转向的前缀轨迹完全一致。只在本帧内复用，换向后重新积分。
             prefix = prefixes.setdefault((m, t), [])
             cost = 0.
             for i, shots in enumerate(windows):
+                px, py = x, y
                 drive, rot = (m, t) if 3*i < limit else (then, rot2)
                 # 最初几帧直接模拟惯性，远期以三帧为一步控制搜索成本。
                 if i < len(prefix) and 3*i < limit:
@@ -313,29 +361,49 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                         cost += 400
                     elif cell in self.warning and not self.escape:
                         cost += 12
-                # 用窗中间的位置计算最近点，擦墙弹还需检查目标和弹道之间的遮挡。
+                # 在车身的相对坐标系下找最近点。贴墙滑动时车速方向与车头
+                # 不同，直接使用积分后的真实位移，避免误判墙角的安全间隙。
                 if shots:
-                    mx, my = x - cos(a)*s*p.dt, y - sin(a)*s*p.dt
-                    for u, v, dx, dy, inv, radius in shots:
-                        h = min(1., max(0., ((mx-u)*dx+(my-v)*dy)*inv))
-                        qx, qy = u+h*dx, v+h*dy
-                        dd = (mx-qx)**2 + (my-qy)**2
-                        if dd > 32**2 or segment_hits_any_wall(mx, my, qx, qy, self.walls):
+                    vx, vy = x-px, y-py
+                    for u, v, dx, dy, start, span, radius in shots:
+                        rx, ry = px+vx*start-u, py+vy*start-v
+                        sx, sy = dx-vx*span, dy-vy*span
+                        h = min(1., max(0., (rx*sx+ry*sy)/max(1e-9, sx*sx+sy*sy)))
+                        margin = hypot(rx-h*sx, ry-h*sy)-radius
+                        if margin >= 11:
                             continue
-                        margin = dd**0.5 - radius
-                        if margin < 1.7:
+                        tau = min(1., start+h*span)
+                        if segment_hits_any_wall(px+tau*vx, py+tau*vy, u+h*dx, v+h*dy, self.walls):
+                            continue
+                        if margin < (0.35 if i < 3 else 1.35):
                             cost += 2500 - i*145 + (2-margin)*4
-                        elif margin < 11:
+                        else:
                             cost += (11-margin)**2 * 0.15 * (1-i*0.05)
                 if cost > best+10 or cost > 450:
                     break
+                if self.incoming and i == self.incoming[0]:
+                    # 对方尚未出手，只把预判当作软代价，始终让真实弹道优先。
+                    _, ex, ey, ux, uy, weight = self.incoming
+                    side = abs((x-ex)*uy - (y-ey)*ux)
+                    cost += weight * max(0., 25-side)
+                if self.beams and i == self.beam_window:
+                    # 尚未锁定角度时不能当作必中的来弹。提前保持车速，
+                    # 避免停在墙角，等看到蓄力线时已经无法起步。
+                    penalty = 0.
+                    for u, v, dx, dy, inv, weight in self.beams:
+                        h = min(1., max(0., ((x-u)*dx+(y-v)*dy)*inv))
+                        gap = hypot(x-u-h*dx, y-v-h*dy)
+                        penalty = max(penalty, weight*(25-gap))
+                    cost += penalty + 0.06 * max(0., 110-abs(s))
                 if i == 3:
                     cost += 6.0*abs(wrap_angle(a-heading))
                     if self.duel:
                         ex, ey, safe_range = self.duel
                         dist = hypot(x-ex, y-ey)
-                        if dist < 140 and safe_range > 140:
-                            cost += 0.18 * (140-dist)
+                        if safe_range > 145:
+                            # 只看末端距离会选中先冲到对方脸上、再绕走的轨迹。
+                            # 在对方下一次冷却结束前，优先给自己留出转向空间。
+                            cost += 0.20 * max(0., min(158, safe_range)-dist)
             if self.duel:
                 # 近距离迎头接近时，等看到来弹再转向已经没有足够的横移空间。
                 ex, ey, safe_range = self.duel
@@ -352,6 +420,19 @@ class Gpt63AstraFreeForAllBot(BaseBot):
             if perf_counter() > self.deadline:
                 break
         return choice
+
+    def _next_shot(self, enemy, d, facing, elapsed):
+        """按对方最近一次出手时间推测下次直射到达时机，提前开始横移。"""
+        if d > 238 or facing > 0.42:
+            return None
+        p = self.params
+        wait = max(0., self.last_fire.get(enemy.id, -10) + p.fire_cooldown - elapsed)
+        flight = (d - p.barrel_length) / self.speed
+        index = int((wait + flight)/(3*p.dt))
+        if index >= HORIZON//3:
+            return None
+        weight = (0.55 if facing < 0.19 else 0.25) * (1 - 2*wait)
+        return index, enemy.x, enemy.y, cos(enemy.angle), sin(enemy.angle), weight
 
     def _returns_early(self, args, x, y, angle, speed):
         """对反弹段做相对运动求交，筛掉静止时安全、前进时会撞上的回弹。"""
@@ -374,15 +455,12 @@ class Gpt63AstraFreeForAllBot(BaseBot):
     def _attack(self, enemy, d, move, turn, visible):
         """从下一帧的真实出膛位置校验即时命中、反弹自伤和弹药收益。"""
         me, p = self.me, self.params
-        if self.held == "laser" and d < 640 and not self.escape:
-            targets = (CircleTarget(me.id, self.x, self.y, p.tank_radius+1),
-                       CircleTarget(enemy.id, *self.future, p.tank_radius-1))
-            ray = self._laser(self.x, self.y, self.angle, targets)
-            if (any(h.target_id == enemy.id for h in ray.hits) and
-                    not any(h.target_id == me.id and h.segment_index for h in ray.hits)
-                    and self.first > 15):
-                return False, True
         if me.ammo < 1 or me.fire_cooldown > p.dt + 1e-6 or d > 510:
+            return False, False
+        # 把最后两发留给近身接敌，隔墙封路优先消耗即将补满的弹药。
+        if ((not visible and me.ammo <= 4 and d > 90) or
+                (me.ammo <= 2 and d > 132) or (me.ammo <= 3 and d > 205)
+                or (me.ammo <= 5 and d > 330)):
             return False, False
         x, y, a, s = step_tank_kinematics_inertial(*self.pose, move, turn, *self.motion)
         use = self.held == "shotgun" and d < 310
@@ -412,7 +490,7 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                     return False, False
                 if (fan or d > 64) and s > 15 and self._returns_early(args, x, y, a, s):
                     return False, False
-        if not good or (me.ammo <= 2 and d > 195) or (me.ammo <= 4 and d > 360):
+        if not good:
             return False, False
         return True, use
 
@@ -449,7 +527,7 @@ class Gpt63AstraFreeForAllBot(BaseBot):
         x, y = self._route(obs, enemies)
         self.nav = heading = atan2(y-me.y, x-me.x)
         move = 1 if abs(wrap_angle(heading-me.angle)) < 1.15 else 0
-        windows, self.first, urgent = self._threats(obs, enemies)
+        windows = self._threats(obs, enemies)
         best = 1e6
         for e in enemies:
             dist = hypot(e.x-me.x, e.y-me.y)
@@ -459,24 +537,30 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                 best, enemy, d, visible = cost, e, dist, los
         self.future = enemy.x, enemy.y
         self.duel = None
+        self.incoming = None
+        self.beams = ()
         if d < 640:
             aim = self._aim(enemy, d)
+            facing = abs(wrap_angle(atan2(me.y-enemy.y, me.x-enemy.x)-enemy.angle))
+            guard = shielded(me) or self.held == "shield"
+            if not guard and not self.escape and enemy.held_item and enemy.held_item.id == "laser":
+                self.beams = self._laser_warning(enemy)
+            closing = enemy.speed * cos(facing)
             if visible and not self.escape and (d < 345 or (d < 460 and self.held == "laser")):
                 heading = aim
-                facing = abs(wrap_angle(atan2(me.y-enemy.y, me.x-enemy.x)-enemy.angle))
-                ready = obs.match.elapsed-self.last_fire.get(enemy.id, -10) > 0.11
-                exposed = facing < (1.1 if ready else 0.65)
-                guard = shielded(me) or self.held == "shield"
-                closing = enemy.speed * cos(facing)
-                separation = 173 if exposed else 72
+                # 即使对手刚开火，惯性也使我们无法在其下次开火前完成冲刺和刹停。
+                exposed = facing < 1.35
+                separation = 180 if exposed else 88
                 if me.ammo < 2 or shielded(enemy):
-                    separation = 220
+                    separation = 232
                 elif guard:
                     separation = 85 if exposed else 42
                 elif facing > 2.15:
                     separation = 60
-                separation += 0.24 * closing
+                separation += 0.24 * max(0., closing)
                 self.duel = enemy.x, enemy.y, separation
+                if not guard:
+                    self.incoming = self._next_shot(enemy, d, facing, obs.match.elapsed)
                 aligned = cos(heading-me.angle)
                 if d < separation-6:
                     move = -1 if aligned > 0 else 1
@@ -488,21 +572,30 @@ class Gpt63AstraFreeForAllBot(BaseBot):
                 bank = self._bank_aim(enemy) if me.ammo > 2 else None
                 if bank is not None and abs(wrap_angle(bank-self.nav)) < 1.30:
                     heading = bank
-                # 接近拐角前先减速并预转，等对方冲出墙后立刻获得射击角度。
-                if d < 215 and self.target == enemy.id and len(self.path) <= 3:
+                # 墙后的敌人也可能已经对准出口。先倒车预瞄，避免绕墙时车身
+                # 高速横穿对方视线。对方转身、有盾或改道拿道具时可以继续推进。
+                if (not guard and d < 215 and self.target == enemy.id
+                        and len(self.path) <= 3 and facing < 1.35):
                     ahead = me.x+cos(self.nav)*44, me.y+sin(self.nav)*44
-                    if (not segment_hits_any_wall(*ahead, enemy.x, enemy.y, self.walls)
-                            and self.frame > self.peek_until+45):
-                        self.peek_until = self.frame+24
+                    if (self.frame > self.peek_until + 36 and
+                            (d < 150 or not segment_hits_any_wall(*ahead, enemy.x, enemy.y, self.walls))):
+                        self.peek_until = self.frame+28
                     if self.frame < self.peek_until:
-                        if bank is None:
-                            heading = aim
-                        move = 0
-                        self.duel = enemy.x, enemy.y, 160
+                        heading = aim
+                        if bank is not None and abs(wrap_angle(bank-aim)) < 0.58:
+                            heading = bank
+                        self.duel = enemy.x, enemy.y, 166
+                        move = -1 if d < 148 and cos(heading-me.angle) > 0 else 0
             else:
                 self.bank = None
+            if self.held == "laser" and not self.escape:
+                angle, ready = self._laser_aim(enemy, windows)
+                if ready:
+                    return Action(use_item=True)
+                if angle is not None:
+                    heading = angle
         turn = steer(wrap_angle(heading-me.angle), self.da*0.51)
-        if self.first <= HORIZON or (self.danger and not self.escape):
+        if self.beams or self.incoming or any(windows) or (self.danger and not self.escape):
             move, turn = self._dodge(windows, move, turn, heading)
         else:
             self.plan = None
@@ -510,6 +603,6 @@ class Gpt63AstraFreeForAllBot(BaseBot):
         fire, use = False, False
         if perf_counter() < self.deadline + 0.002:
             fire, use = self._attack(enemy, d, move, turn, visible)
-        if self.held == "shield" and (urgent or (d < 100 and visible) or me.held_item.remaining_time < 0.15):
+        if self.held == "shield" and (windows[0] or (d < 100 and visible) or me.held_item.remaining_time < 0.15):
             use = True
         return Action(move=move, turn=turn, fire=fire, use_item=use)

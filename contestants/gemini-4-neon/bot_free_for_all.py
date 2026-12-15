@@ -98,6 +98,10 @@ class Gemini4NeonFreeForAllBot(BaseBot):
     def _reset_round_state(self) -> None:
         self.enemy_prev: dict[str, tuple[float, float, float, float]] = {}
         self.enemy_vel: dict[str, tuple[float, float]] = {}
+        self.seen_bullet_ids: set[str] = set()
+        self.enemy_ammo_est: dict[str, int] = {}
+        self.enemy_refill_acc: dict[str, float] = {}
+        self.enemy_cd_est: dict[str, float] = {}
         self.warn_first_seen: dict[tuple[int, int], float] = {}
         self.time_in_hazard: float = 0.0
         self.last_elapsed: float = -1.0
@@ -169,6 +173,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             if t.alive and (t.team_id is None or t.team_id != me.team_id)
         ]
         self._update_enemy_trackers(enemies, elapsed)
+        self._update_enemy_ammo(obs, enemies, dt_obs)
 
         # Periodically alternate combat weave direction so we never freeze on a static point
         if elapsed - self.strafe_switch_t > 0.95:
@@ -260,6 +265,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             has_shield=has_shield,
             has_shotgun=has_shotgun,
             held_id=held_id,
+            going_for_powerup_dist=going_for_powerup_dist,
         )
 
         # 7. Exact Post-Turn Fire Decision
@@ -274,7 +280,21 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 and min(math.hypot(e.x - me.x, e.y - me.y) for e in enemies) > 165.0
             )
             if not hold_for_laser:
-                post_ang = (me.angle + turn * p.turn_speed * p.dt) % math.tau
+                post_x, post_y, post_ang, post_spd = self.arena.step_tank_fast(
+                    me.x,
+                    me.y,
+                    me.angle,
+                    me.speed,
+                    move,
+                    turn,
+                    p.dt,
+                    p.tank_radius,
+                    p.forward_speed,
+                    p.backward_speed,
+                    p.acceleration,
+                    p.deceleration,
+                    p.turn_speed,
+                )
                 if self._should_fire_at_angle(
                     obs=obs,
                     me=me,
@@ -284,8 +304,13 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                     has_shotgun=has_shotgun,
                     aim_candidate=aim_candidate,
                 ):
-                    if turn == 0 or self._is_shot_self_safe(
-                        me.x, me.y, me.angle, me.id, bullet_speed, has_shotgun, enemies, me.speed
+                    if self._is_shot_self_safe(
+                        post_x, post_y, post_ang, me.id, bullet_speed, has_shotgun, enemies, post_spd
+                    ) and (
+                        turn == 0
+                        or self._is_shot_self_safe(
+                            me.x, me.y, me.angle, me.id, bullet_speed, has_shotgun, enemies, me.speed
+                        )
                     ):
                         fire_now = True
 
@@ -388,34 +413,88 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 self.enemy_prev[e.id] = (e.x, e.y, e.angle, elapsed)
                 continue
             prev = self.enemy_prev.get(e.id)
+            phys_vx = math.cos(e.angle) * e.speed
+            phys_vy = math.sin(e.angle) * e.speed
             if prev is not None:
                 px, py, _, pt = prev
                 dt = elapsed - pt
                 if 1e-4 < dt < 0.2:
                     inst_vx = (e.x - px) / dt
                     inst_vy = (e.y - py) / dt
-                    old_vx, old_vy = self.enemy_vel.get(e.id, (inst_vx, inst_vy))
-                    alpha = 0.58
-                    self.enemy_vel[e.id] = (
-                        old_vx * (1.0 - alpha) + inst_vx * alpha,
-                        old_vy * (1.0 - alpha) + inst_vy * alpha,
-                    )
+                    # Blend zero-lag physics velocity when enemy is not wall-sliding
+                    if (inst_vx - phys_vx) ** 2 + (inst_vy - phys_vy) ** 2 < 1225.0:
+                        self.enemy_vel[e.id] = (
+                            phys_vx * 0.65 + inst_vx * 0.35,
+                            phys_vy * 0.65 + inst_vy * 0.35,
+                        )
+                    else:
+                        old_vx, old_vy = self.enemy_vel.get(e.id, (inst_vx, inst_vy))
+                        alpha = 0.72
+                        self.enemy_vel[e.id] = (
+                            old_vx * (1.0 - alpha) + inst_vx * alpha,
+                            old_vy * (1.0 - alpha) + inst_vy * alpha,
+                        )
                 else:
-                    self.enemy_vel[e.id] = (
-                        math.cos(e.angle) * e.speed,
-                        math.sin(e.angle) * e.speed,
-                    )
+                    self.enemy_vel[e.id] = (phys_vx, phys_vy)
             else:
-                self.enemy_vel[e.id] = (
-                    math.cos(e.angle) * e.speed,
-                    math.sin(e.angle) * e.speed,
-                )
+                self.enemy_vel[e.id] = (phys_vx, phys_vy)
             self.enemy_prev[e.id] = (e.x, e.y, e.angle, elapsed)
 
         for eid in list(self.enemy_prev.keys()):
             if eid not in alive_ids:
                 del self.enemy_prev[eid]
                 self.enemy_vel.pop(eid, None)
+
+    def _update_enemy_ammo(
+        self, obs: Observation, enemies: list[TankView], dt_obs: float
+    ) -> None:
+        """Infer every enemy's live ammo count and fire cooldown from observed bullet spawns."""
+        p = self.params
+        refill_iv = max(
+            0.05,
+            p.ammo_refill_interval * (p.ffa_final_showdown_refill_mult if obs.final_showdown else 1.0),
+        )
+        alive_ids = {e.id for e in enemies}
+        for eid in alive_ids:
+            if eid not in self.enemy_ammo_est:
+                self.enemy_ammo_est[eid] = p.max_ammo
+                self.enemy_refill_acc[eid] = 0.0
+                self.enemy_cd_est[eid] = 0.0
+            else:
+                cd = self.enemy_cd_est[eid] - dt_obs
+                self.enemy_cd_est[eid] = cd if cd > 0.0 else 0.0
+                ammo = self.enemy_ammo_est[eid]
+                if ammo < p.max_ammo:
+                    acc = self.enemy_refill_acc[eid] + dt_obs
+                    while acc >= refill_iv and ammo < p.max_ammo:
+                        acc -= refill_iv
+                        ammo += 1
+                    self.enemy_ammo_est[eid] = ammo
+                    self.enemy_refill_acc[eid] = acc if ammo < p.max_ammo else 0.0
+                else:
+                    self.enemy_refill_acc[eid] = 0.0
+
+        fired_this_tick: set[str] = set()
+        current_bids: set[str] = set()
+        for b in obs.bullets:
+            bid = b.id
+            current_bids.add(bid)
+            if bid not in self.seen_bullet_ids:
+                self.seen_bullet_ids.add(bid)
+                if b.age <= 0.10 and b.owner_id in alive_ids:
+                    fired_this_tick.add(b.owner_id)
+        if len(self.seen_bullet_ids) > 256:
+            self.seen_bullet_ids &= current_bids
+
+        for eid in fired_this_tick:
+            self.enemy_ammo_est[eid] = max(0, self.enemy_ammo_est.get(eid, p.max_ammo) - 1)
+            self.enemy_cd_est[eid] = p.fire_cooldown
+
+        for eid in list(self.enemy_ammo_est.keys()):
+            if eid not in alive_ids:
+                self.enemy_ammo_est.pop(eid, None)
+                self.enemy_refill_acc.pop(eid, None)
+                self.enemy_cd_est.pop(eid, None)
 
     def _predict_enemy_pos(
         self, e: TankView, dt: float, open_arena: bool = False
@@ -592,7 +671,11 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         if not p.self_damage_enabled:
             return True
 
-        cache_key = int(round((angle % math.tau) * 80.0))
+        cache_key = (
+            int(round(mx * 0.5)) * 1000000
+            + int(round(my * 0.5)) * 1000
+            + int(round((angle % math.tau) * 80.0))
+        )
         cached = self._safe_angle_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -615,11 +698,12 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         wc, near_sides = arena.wall_clearance_and_walls(mx, my, 24.0)
         cramped = wc < 23.0 or near_sides >= 2 or arena.degree[my_cid] <= 1
 
-        near_r_sq = (p.bullet_hit_radius + 11.0) ** 2
-        boom_r_sq = (p.bullet_hit_radius + 8.0) ** 2
-        mid_r_sq = (p.bullet_hit_radius + 5.0) ** 2
+        near_r_sq = (p.bullet_hit_radius + 11.5) ** 2
+        boom_r_sq = (p.bullet_hit_radius + 8.5) ** 2
+        mid_r_sq = (p.bullet_hit_radius + 5.5) ** 2
         enemy_r_sq = (p.bullet_hit_radius - 2.0) ** 2
         inv_spd = 1.0 / max(1.0, bullet_speed)
+        cw = arena.compiled_walls if arena.compiled_walls is not None else arena.walls
 
         for pang in pellet_angles:
             sx, sy, mvx, mvy, b_left, b_cnt, inst_hit, destroyed = self._fast_muzzle(
@@ -633,18 +717,18 @@ class Gemini4NeonFreeForAllBot(BaseBot):
 
             p_ux = math.cos(pang)
             p_uy = math.sin(pang)
-            segs = arena.trace_ray_dda(sx, sy, mvx, mvy, 1.50, b_left)
+            # Extend horizon to 2.15s to catch delayed 1.6-2.0s corridor boomerangs!
+            segs = arena.trace_ray_dda(sx, sy, mvx, mvy, 2.15, b_left)
 
             t_enemy_absorb = 99.0
             for seg in segs:
-                if seg.t0 > 0.72:
+                if seg.t0 > 0.65:
                     break
-                # Only count direct-LOS (bounce_idx == 0) enemy absorption so wall/ricochet self-safety stays 100% strict!
                 if seg.bounce_idx > 0:
                     break
                 t_mid = (seg.t0 + seg.t1) * 0.5
                 for e in enemies:
-                    if abs(e.x - seg.x0) > 280.0 and abs(e.x - seg.x1) > 280.0:
+                    if abs(e.x - seg.x0) > 260.0 and abs(e.x - seg.x1) > 260.0:
                         continue
                     d2e, fe = min_dist_sq_point_segment(e.x, e.y, seg.x0, seg.y0, seg.x1, seg.y1)
                     if d2e < enemy_r_sq:
@@ -654,7 +738,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                             te = seg.t0 + fe * (seg.t1 - seg.t0)
                             if te < t_enemy_absorb:
                                 t_enemy_absorb = te
-                    elif t_mid < 0.42:
+                    elif t_mid < 0.38:
                         evx, evy = self.enemy_vel.get(e.id, (0.0, 0.0))
                         if evx * evx + evy * evy > 900.0:
                             epx = e.x + evx * t_mid * 0.85
@@ -668,7 +752,8 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                                     if te < t_enemy_absorb:
                                         t_enemy_absorb = te
 
-            boom_limit = 1.40 if cramped else 1.24
+            boom_limit = 2.10 if cramped else 1.80
+            mid_limit = 1.60 if cramped else 1.25
             for seg in segs:
                 bounces_made = b_cnt + seg.bounce_idx
                 if bounces_made == 0 and seg.t1 < p.self_damage_grace:
@@ -683,12 +768,11 @@ class Gemini4NeonFreeForAllBot(BaseBot):
 
                 is_boomerang = (
                     bounces_made >= 1
-                    and ((seg.vx * p_ux + seg.vy * p_uy) * inv_spd) < -0.55
+                    and ((seg.vx * p_ux + seg.vy * p_uy) * inv_spd) < -0.52
                 )
 
-                if t_at <= 0.78:
-                    # Direct corridor duel: allow firing if enemy stands directly in front of the wall (<=115px)
-                    if t_enemy_absorb < 0.34 and t_enemy_absorb < t_at - 0.05:
+                if t_at <= 0.80:
+                    if t_enemy_absorb < 0.38 and t_enemy_absorb < t_at - 0.05:
                         continue
                     if d2_stat < near_r_sq:
                         qx = seg.x0 + frac * (seg.x1 - seg.x0)
@@ -697,8 +781,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                             self._safe_angle_cache[cache_key] = False
                             return False
                 elif is_boomerang and t_at <= boom_limit:
-                    # Direct corridor duel (<=153px): enemy directly blocks the bounce line!
-                    if t_enemy_absorb < 0.45 and t_enemy_absorb < t_at - 0.10:
+                    if t_enemy_absorb < 0.43 and t_enemy_absorb < t_at - 0.10:
                         continue
                     if d2_stat < boom_r_sq:
                         qx = seg.x0 + frac * (seg.x1 - seg.x0)
@@ -707,25 +790,42 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                             self._safe_angle_cache[cache_key] = False
                             return False
                 else:
-                    if t_enemy_absorb < 0.65 and t_enemy_absorb < t_at - 0.10:
+                    if t_enemy_absorb < 0.50 and t_enemy_absorb < t_at - 0.10:
                         continue
-                    if (t_at < 1.05 or cramped) and d2_stat < mid_r_sq:
+                    if t_at <= mid_limit and d2_stat < mid_r_sq:
                         qx = seg.x0 + frac * (seg.x1 - seg.x0)
                         qy = seg.y0 + frac * (seg.y1 - seg.y0)
                         if not arena.has_wall_between_points(mx, my, qx, qy):
                             self._safe_angle_cache[cache_key] = False
                             return False
 
-                if seg.t0 < 0.56:
+                # Wall-clamped dynamic self-motion check up to 0.85s (catches driving into wall-bounce!)
+                if abs(my_speed) > 5.0 and seg.t0 < 0.85:
                     ov0 = seg.t0
-                    ov1 = min(seg.t1, 0.56)
+                    ov1 = min(seg.t1, 0.85)
                     if ov1 > ov0:
-                        px0 = mx + tvx * ov0
-                        py0 = my + tvy * ov0
+                        px0 = clamp(mx + tvx * ov0, p.tank_radius, arena.width - p.tank_radius)
+                        py0 = clamp(my + tvy * ov0, p.tank_radius, arena.height - p.tank_radius)
+                        if arena.has_wall_between_points(mx, my, px0, py0):
+                            px0, py0 = resolve_circle_walls(
+                                px0, py0, mx, my, p.tank_radius, cw, arena.width, arena.height, passes=2
+                            )
+                            eff_vx = 0.0
+                            eff_vy = 0.0
+                        else:
+                            px1_t = clamp(mx + tvx * ov1, p.tank_radius, arena.width - p.tank_radius)
+                            py1_t = clamp(my + tvy * ov1, p.tank_radius, arena.height - p.tank_radius)
+                            if arena.has_wall_between_points(px0, py0, px1_t, py1_t):
+                                px1_t, py1_t = resolve_circle_walls(
+                                    px1_t, py1_t, px0, py0, p.tank_radius, cw, arena.width, arena.height, passes=2
+                                )
+                            inv_dov = 1.0 / (ov1 - ov0)
+                            eff_vx = (px1_t - px0) * inv_dov
+                            eff_vy = (py1_t - py0) * inv_dov
                         bx0 = seg.x0 + seg.vx * (ov0 - seg.t0)
                         by0 = seg.y0 + seg.vy * (ov0 - seg.t0)
                         d2_dyn, tr = min_dist_sq_moving_points(
-                            px0, py0, tvx, tvy, bx0, by0, seg.vx, seg.vy, ov1 - ov0
+                            px0, py0, eff_vx, eff_vy, bx0, by0, seg.vx, seg.vy, ov1 - ov0
                         )
                         if d2_dyn < near_r_sq:
                             t_hit = ov0 + tr
@@ -737,7 +837,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                                 qx = bx0 + seg.vx * tr
                                 qy = by0 + seg.vy * tr
                                 if not arena.has_wall_between_points(
-                                    px0 + tvx * tr, py0 + tvy * tr, qx, qy
+                                    px0 + eff_vx * tr, py0 + eff_vy * tr, qx, qy
                                 ):
                                     self._safe_angle_cache[cache_key] = False
                                     return False
@@ -847,8 +947,13 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 continue
             ang_e_to_me = math.atan2(my - e.y, mx - e.x)
             turn_t_e = abs(wrap_angle(ang_e_to_me - e.angle)) * inv_tspd
+            e_cd = self.enemy_cd_est.get(e.id, 0.0)
+            e_am = self.enemy_ammo_est.get(e.id, p.max_ammo)
+            if e_am <= 0:
+                refill_rem = max(0.0, p.ammo_refill_interval - self.enemy_refill_acc.get(e.id, 0.0))
+                e_cd = max(e_cd, refill_rem)
             bullet_t_e = max(0.0, ed - p.barrel_length - p.bullet_hit_radius) * inv_bspd
-            t_arrive = turn_t_e + bullet_t_e
+            t_arrive = max(turn_t_e, e_cd) + bullet_t_e
             e_is_hit = e.id in hit_ids
             e_has_shield = any(b.id == "shield" and b.stacks > 0 for b in e.buffs)
             if e_is_hit and not e_has_shield:
@@ -1358,19 +1463,24 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         ):
             return False
 
-        # Shotgun Self-Flood Guard: firing 15 pellets/sec into enclosed rooms creates 20+ own ricochets!
-        # Cap local own bullets at 9 when firing shotgun (unless point-blank <=115px kill or shielded).
-        if has_shotgun and not open_ar:
+        # Own-Bullet Self-Flood Guard: prevents building 6-9 bullet self-ricochet cages in enclosed rooms!
+        # Never restricts point-blank kill duels (<=135px normal, <=105px shotgun) or shielded brawls.
+        if not open_ar:
             has_sh_self = any(b.id == "shield" and b.stacks > 0 for b in me.buffs)
             if not has_sh_self:
                 own_near = sum(
                     1
                     for b in obs.bullets
-                    if b.owner_id == me.id and abs(b.x - mx) < 440.0 and abs(b.y - my) < 440.0
+                    if b.owner_id == me.id and abs(b.x - mx) < 400.0 and abs(b.y - my) < 400.0
                 )
-                min_ed_sg = min((math.hypot(e.x - mx, e.y - my) for e in enemies), default=999.0)
-                if own_near >= 9 and min_ed_sg > 115.0:
-                    return False
+                if own_near >= 4:
+                    min_ed_near = min((math.hypot(e.x - mx, e.y - my) for e in enemies), default=999.0)
+                    if has_shotgun:
+                        if (own_near >= 4 and min_ed_near > 140.0) or (own_near >= 6 and min_ed_near > 105.0):
+                            return False
+                    else:
+                        if own_near >= 5 and min_ed_near > 135.0:
+                            return False
 
         # Fast-path guaranteed execution for verified close/kill-zone direct & 3-shot fan shots
         if (
@@ -1639,6 +1749,8 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         )[:3]
 
         best: ShotCandidate | None = None
+        fallback_close_aim: ShotCandidate | None = None
+        fallback_close_d = 9999.0
         burst_phase = (
             (self.burst_idx % 3)
             if (obs.match.elapsed - self.last_fire_t <= 0.75 and me.ammo >= 2)
@@ -1657,15 +1769,15 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             priority = 1.0
             if e_shield:
                 priority *= 0.82 if not has_shotgun else 1.15
+            if self.enemy_ammo_est.get(e.id, p.max_ammo) <= 0:
+                priority *= 1.22
             if closing > 45.0 and dist_euclid < 360.0:
-                # Top combat priority: punish anyone sprinting straight at us!
                 priority *= 1.45
             if (
                 e.active_weapon is not None
                 and e.active_weapon.id == "laser"
                 and e.active_weapon.charge_timer > 0
             ):
-                # 0.21s stationary target! Prioritize interrupting close chargers before beam fires
                 priority *= 2.45 if dist_euclid < 155.0 else 2.05
             priority *= 1.0 + 230.0 / (dist_euclid + 95.0)
 
@@ -1676,7 +1788,13 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 mx, my, e.x, e.y, evx * lead_damp, evy * lead_damp, bullet_speed, max_t=1.45
             )
             if lead is not None:
-                _, _, lt = lead
+                _, _, lt_raw = lead
+                # Exact muzzle-spawn & hit-radius offset (fixes 9-17px close-range over-lead!)
+                muzzle_off = p.barrel_length + 0.30 * p.bullet_hit_radius
+                inv_bs = 1.0 / max(1.0, bullet_speed)
+                lt = max(0.0, lt_raw - muzzle_off * inv_bs)
+                px_i, py_i = self._predict_enemy_pos(e, lt, open_ar)
+                lt = max(0.0, (math.hypot(px_i - mx, py_i - my) - muzzle_off) * inv_bs)
                 px, py = self._predict_enemy_pos(e, lt, open_ar)
                 if not arena.has_wall_between_points(mx, my, px, py):
                     lead_ang = math.atan2(py - my, px - mx)
@@ -1686,6 +1804,17 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 cand_list.append(dir_ang)
                 if lead_ang is None:
                     lead_ang = dir_ang
+                if dist_euclid < 155.0 and dist_euclid < fallback_close_d:
+                    fallback_close_d = dist_euclid
+                    fallback_close_aim = ShotCandidate(
+                        angle=lead_ang,
+                        target_id=e.id,
+                        score=105.0 * priority,
+                        t_flight=dist_euclid / max(1.0, bullet_speed),
+                        bounces=0,
+                        is_laser=False,
+                        is_preaim=True,
+                    )
 
             # Explicit 3-Shot Rapid Fan Burst (0 -> +fan -> -fan) inside Kill Zone (48..245 px):
             # Covers [-40px, +40px] across a 100px corridor in 0.40s with ZERO gap against MPC dodgers!
@@ -1801,6 +1930,9 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                     )
                     break
 
+        if fallback_close_aim is not None:
+            if best is None or (best.bounces >= 1 and fallback_close_d < 145.0):
+                return fallback_close_aim
         return best
 
     def _mirror_angles_1bounce(
@@ -2020,15 +2152,15 @@ class Gemini4NeonFreeForAllBot(BaseBot):
 
         urgency_evac = 0.0
         if my_cid in self._hazard_cids:
-            urgency_evac = 3.5
+            urgency_evac = 4.0
         elif my_cid in self._warn_cids:
             t_left = self._warn_time_left(my_c, my_r, elapsed)
             d_safe = self._dist_to_safe[my_cid] if self._dist_to_safe else 1
-            est_travel = d_safe * 0.95 + 2.0
+            est_travel = d_safe * 1.25 + 3.2
             if t_left <= est_travel:
-                urgency_evac = 2.2 + clamp((est_travel - t_left) * 0.6, 0.0, 2.2)
+                urgency_evac = 2.4 + clamp((est_travel - t_left) * 0.8, 0.0, 2.8)
             else:
-                urgency_evac = 0.6
+                urgency_evac = 0.8
 
         if obs.final_showdown:
             target_xy = self._select_showdown_waypoint(
@@ -2533,6 +2665,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         has_shield: bool,
         has_shotgun: bool,
         held_id: str | None,
+        going_for_powerup_dist: float = 9999.0,
     ) -> tuple[int, int, bool, bool]:
         p = self.params
         arena = self.arena
@@ -2545,12 +2678,14 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             if abs(e.x - mx) < 155.0 and abs(e.y - my) < 155.0
         )
 
-        hit_r = p.bullet_hit_radius + 2.5   # 20.5 px hard avoidance radius
+        hit_r = p.bullet_hit_radius + 2.8   # 20.8 px hard avoidance radius
         hit_r_sq = hit_r * hit_r
 
         # Precompute top-3 closest relevant enemies FIRST so MPC lookahead & soft buffer adapt to combat regime!
-        # Tuple: (ex, ey, eux, euy, dist, e_aiming_at_me, behind_me, has_los_start, is_rushing, e_back_turned, e_dang)
-        near_enemies: list[tuple[float, float, float, float, float, bool, bool, bool, bool, bool, bool]] = []
+        # Tuple: (ex, ey, eux, euy, dist, e_aiming_at_me, behind_me, has_los_start, is_rushing, e_back_turned, e_dang, e_empty, e_ready)
+        near_enemies: list[
+            tuple[float, float, float, float, float, bool, bool, bool, bool, bool, bool, bool, bool]
+        ] = []
         cand_near = sorted(enemies, key=lambda e: (e.x - mx) * (e.x - mx) + (e.y - my) * (e.y - my))[:3]
         second_enemy_d = (
             math.hypot(cand_near[1].x - mx, cand_near[1].y - my) if len(cand_near) >= 2 else 9999.0
@@ -2566,12 +2701,11 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                     dy_em = (my - e.y) / max(1.0, ed)
                     dot_em = dx_em * eux + dy_em * euy
                     aiming_at_me = dot_em > 0.60
-                    e_back_turned = dot_em < -0.35  # >110 deg away: >=0.57s just to turn around!
+                    e_back_turned = dot_em < -0.35
                     ang_to_e = math.atan2(e.y - my, e.x - mx)
                     behind_me = abs(wrap_angle(ang_to_e - mang)) > 1.45
                     evx, evy = self.enemy_vel.get(e.id, (0.0, 0.0))
                     closing = evx * dx_em + evy * dy_em
-                    # TRUE rusher: actively closing >65 px/s down open LOS
                     is_rushing = los0 and closing > 65.0 and ed < 420.0
                     if not near_enemies and los0 and (closing < -25.0 or not aiming_at_me):
                         closest_retreating = True
@@ -2580,10 +2714,14 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                         e.active_weapon is not None
                         and e.active_weapon.id == "shotgun"
                     )
+                    e_am = self.enemy_ammo_est.get(e.id, p.max_ammo)
+                    e_cd = self.enemy_cd_est.get(e.id, 0.0)
+                    e_empty = e_am <= 0
+                    e_ready = (e_am >= 1) and (e_cd <= 0.06)
                     near_enemies.append(
                         (
                             e.x, e.y, eux, euy, ed, aiming_at_me, behind_me,
-                            los0, is_rushing, e_back_turned, e_sh or e_sg,
+                            los0, is_rushing, e_back_turned, e_sh or e_sg, e_empty, e_ready,
                         )
                     )
 
@@ -2766,7 +2904,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 (-1, 1, -1, 0, 2, None, False),
             ])
 
-        # Active Pull-Off-Wall & Early Lateral-Corridor Escape whenever near a wall (<28px)
+        # Active Pull-Off-Wall & Wall-Tangent Glide whenever near a wall (<28px)
         start_wc, _ = arena.wall_clearance_and_walls(mx, my, 24.0)
         if start_wc < 28.0:
             if start_wc < 22.0:
@@ -2778,8 +2916,32 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 candidates.append(
                     (m_u, t_u, m_u, t_u, 0, unstick_ang if m_u == 1 else wrap_angle(unstick_ang + math.pi), False)
                 )
+            if arena.is_grid_aligned and start_wc < 20.0:
+                mc_w, mr_w = arena.cid_to_cell(my_cid)
+                cs_w = arena.cell_size
+                x0_w, y0_w = mc_w * cs_w, mr_w * cs_w
+                near_h_w = (arena.h_wall[mr_w][mc_w] and (my - y0_w) < 21.0) or (
+                    arena.h_wall[mr_w + 1][mc_w] and (y0_w + cs_w - my) < 21.0
+                )
+                near_v_w = (arena.v_wall[mr_w][mc_w] and (mx - x0_w) < 21.0) or (
+                    arena.v_wall[mr_w][mc_w + 1] and (x0_w + cs_w - mx) < 21.0
+                )
+                slide_angs: list[float] = []
+                if near_h_w:
+                    away_y = 0.22 if (my - y0_w) < cs_w * 0.5 else -0.22
+                    slide_angs.append(math.atan2(away_y, 1.0) % math.tau)
+                    slide_angs.append(math.atan2(away_y, -1.0) % math.tau)
+                elif near_v_w:
+                    away_x = 0.22 if (mx - x0_w) < cs_w * 0.5 else -0.22
+                    slide_angs.append(math.atan2(1.0, away_x) % math.tau)
+                    slide_angs.append(math.atan2(-1.0, away_x) % math.tau)
+                for s_ang in slide_angs:
+                    sd_a = wrap_angle(s_ang - mang)
+                    ts_a = 1 if sd_a > 0.05 else (-1 if sd_a < -0.05 else 0)
+                    ms_a = 1 if abs(sd_a) < 1.25 else -1
+                    trk_s = s_ang if ms_a == 1 else (s_ang + math.pi) % math.tau
+                    candidates.append((ms_a, ts_a, ms_a, ts_a, 0, trk_s, False))
             if near_enemies and arena.neighbors[my_cid]:
-                # Slide smoothly into the safest open neighbor cell instead of backing flat into a wall
                 ne0 = near_enemies[0]
                 best_nb = max(
                     arena.neighbors[my_cid],
@@ -2792,7 +2954,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 ed_u = wrap_angle(esc_ang - mang)
                 t_e = 1 if ed_u > 0.05 else (-1 if ed_u < -0.05 else 0)
                 m_e = 1 if abs(ed_u) < 1.15 else 0
-                candidates.append((m_e, t_e, 1, t_e, 0, esc_ang, False))
+                candidates.append((m_e, t_e, 1, t_e, 2, esc_ang, False))
 
         if aim_angle is not None:
             ad = wrap_angle(aim_angle - mang)
@@ -2867,7 +3029,10 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         best_first_turn = 0
         min_imminent_hits = 999
         any_bullet_close = False
-        stage1_results: list[tuple[float, int, int, float, float, float, float, float, float]] = []
+        best_s1_by_key: dict[
+            tuple[int, int],
+            tuple[float, int, int, float, float, float, float, float, float],
+        ] = {}
 
         rad = p.tank_radius
         f_spd = p.forward_speed
@@ -2876,14 +3041,33 @@ class Gemini4NeonFreeForAllBot(BaseBot):
         dec = p.deceleration
         t_spd = p.turn_speed
         half_tick_ang = t_spd * dt1 * 0.55
+        elapsed_now = obs.match.elapsed
+        my_c_w, my_r_w = arena.cid_to_cell(my_cid)
+        my_warn_tl = self._warn_time_left(my_c_w, my_r_w, elapsed_now) if my_cid in self._warn_cids else 99.0
+        d_safe_now = self._dist_to_safe[my_cid] if self._dist_to_safe else 0
+        any_warn_expiring = bool(self.warn_first_seen) and (
+            elapsed_now - min(self.warn_first_seen.values()) >= p.ffa_flood_warning_sec - 2.4
+        )
+        has_urgent_warn = bool(self._warn_cids) and (
+            my_warn_tl <= max(2.8, d_safe_now * 1.15 + 1.0)
+            or urgency_evac >= 1.8
+            or any_warn_expiring
+        )
+        warn_cids = self._warn_cids
         hazard_cids = self._hazard_cids
         poison_lim = p.ffa_poison_tick_interval - 0.08
         step_fast = arena.step_tank_fast
         has_wall = arena.has_wall_between_points
         lethal_base = 260000.0 if has_shield else 1300000.0
 
-        # Precompute front-loaded progressive aim weights (ELIMINATES receding-horizon aim procrastination!)
-        track_aim_prog = aim_angle is not None and urgency_evac < 2.5 and not low_ammo
+        # Precompute front-loaded progressive aim weights:
+        # Keep aiming at ammo==1 ONLY in active close-range duels (<175px or rusher),
+        # so mid/long-range ammo==1 still sprints full speed for powerups & cover!
+        track_aim_prog = (
+            aim_angle is not None
+            and urgency_evac < 2.5
+            and (not low_ammo or (me.ammo >= 1 and (closest_los_dist < 175.0 or has_rusher)))
+        )
         if track_aim_prog:
             raw_aw: list[float] = []
             t_acc = 0.0
@@ -2895,6 +3079,8 @@ class Gemini4NeonFreeForAllBot(BaseBot):
             start_aim_err = aim_err_now
             if aim_is_preaim:
                 aim_w = aim_priority
+            elif closest_los_dist < 108.0 and me.ammo >= 1:
+                aim_w = clamp(aim_priority * 4.80, 520.0, 1050.0)
             elif closest_los_dist < 165.0 and me.ammo >= 1:
                 aim_w = clamp(aim_priority * 4.00, 400.0, 860.0)
             elif (has_rusher or closest_los_dist < 250.0) and me.ammo >= 1:
@@ -2929,7 +3115,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 if track_ang is not None and (not track_after_sw or si >= sw):
                     ad = wrap_angle(track_ang - ang)
                     turn_cmd = 1 if ad > half_tick_ang else (-1 if ad < -half_tick_ang else 0)
-                    move_cmd = m2 if (track_after_sw and si >= sw) else m1
+                    move_cmd = m2 if si >= sw else m1
                     if not track_after_sw and track_ang == nav_ang:
                         move_cmd = 1 if abs(ad) < 1.05 else 0
                 elif si < sw:
@@ -3047,8 +3233,8 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                                 if ld < 30.0:
                                     score -= ((30.0 - ld) ** 2) * 1400.0
 
-                # ---- C. Poison Hazard Tracking ----
-                if hazard_cids:
+                # ---- C. Poison Hazard & Expiring Warning Tracking ----
+                if hazard_cids or has_urgent_warn:
                     cid_now = arena.pos_to_cid(nx, ny)
                     if cid_now in hazard_cids:
                         haz_time_acc += sdt
@@ -3056,7 +3242,18 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                             lethal_hits += 1
                             score -= 1100000.0
                         else:
-                            score -= 6000.0 * sdt * (1.0 + 4.0 * haz_time_acc)
+                            score -= 7500.0 * sdt * (1.0 + 4.5 * haz_time_acc)
+                    elif has_urgent_warn and cid_now in warn_cids:
+                        wc_c, wc_r = arena.cid_to_cell(cid_now)
+                        tl_now = self._warn_time_left(wc_c, wc_r, elapsed_now)
+                        if tl_now <= 0.65:
+                            haz_time_acc += sdt * 0.85
+                            score -= 22000.0 * sdt
+                        elif tl_now <= 2.4:
+                            haz_time_acc = 0.0
+                            score -= (7000.0 / max(0.35, tl_now)) * sdt
+                        else:
+                            haz_time_acc = 0.0
                     else:
                         haz_time_acc = 0.0
 
@@ -3171,40 +3368,54 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 perp_w = 0.9 if predator_mode else (3.2 if aiming_live else 6.0)
                 for ne_idx, (
                     ex, ey, eux, euy, start_ed, aiming_at_me, behind_me,
-                    los0, is_rushing, e_back_turned, _e_dang
+                    los0, is_rushing, e_back_turned, _e_dang, e_empty, e_ready
                 ) in enumerate(near_enemies):
                     end_ed = math.hypot(x - ex, y - ey)
                     los_broken = has_wall(x, y, ex, ey)
                     if los_broken:
                         if los0:
+                            iso_empty = e_empty and second_enemy_d > 320.0
                             if low_ammo:
                                 score += 270.0
-                            elif want_cover:
+                            elif want_cover and not iso_empty:
                                 score += 165.0
-                            elif aiming_at_me and not has_shield and not predator_mode:
+                            elif aiming_at_me and not has_shield and not predator_mode and not iso_empty:
                                 score += 60.0
                         if not has_shield and not has_shotgun and end_ed < 115.0:
                             score -= (115.0 - end_ed) * 2.0
                     else:
                         if not has_shield:
-                            rx = x - ex
-                            ry = y - ey
-                            proj = rx * eux + ry * euy
-                            if 15.0 < proj < 440.0:
-                                perp = abs(rx * euy - ry * eux)
-                                if perp < 36.0:
-                                    closeness = 400.0 / max(100.0, end_ed)
-                                    score -= (36.0 - perp) * perp_w * closeness
+                            if not e_empty:
+                                rx = x - ex
+                                ry = y - ey
+                                proj = rx * eux + ry * euy
+                                if 15.0 < proj < 440.0:
+                                    perp = abs(rx * euy - ry * eux)
+                                    if perp < 36.0:
+                                        closeness = 400.0 / max(100.0, end_ed)
+                                        eff_pw = max(perp_w, 2.2) if (e_ready and aiming_at_me) else perp_w
+                                        score -= (36.0 - perp) * eff_pw * closeness
 
                             if not has_shotgun:
-                                if predator_mode and ne_idx == 0:
+                                if (
+                                    e_empty
+                                    and me.ammo >= 2
+                                    and not low_ammo
+                                    and ne_idx == 0
+                                    and second_enemy_d > 360.0
+                                    and len(flat_segs) <= 6
+                                    and not _e_dang
+                                    and going_for_powerup_dist > 260.0
+                                ):
+                                    kite_floor = 88.0
+                                    rush_mult = 2.6
+                                    if end_ed > 95.0 and end_ed < start_ed:
+                                        score += (start_ed - end_ed) * 4.8
+                                elif predator_mode and ne_idx == 0:
                                     if is_rushing:
-                                        # Counter-Blitz vs corridor rusher: hold 185px to exploit 490 vs 240 px/s
-                                        # 2:1 bullet-speed asymmetry while flooding corridor with 3-shot fan burst!
                                         kite_floor = 185.0
                                         rush_mult = 5.2
                                     else:
-                                        # Predator Press vs kiter/strafer: weave at 150px/s into <95px kill range!
                                         kite_floor = 72.0
                                         rush_mult = 3.0
                                         if end_ed > 92.0 and end_ed < start_ed:
@@ -3213,7 +3424,6 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                                     kite_floor = 145.0
                                     rush_mult = 2.6
                                 elif is_rushing or me.ammo <= 2:
-                                    # Exploit 490 vs 240 px/s 2:1 backpedal bullet-speed advantage vs rushers!
                                     kite_floor = 235.0
                                     rush_mult = 5.4
                                 elif me.ammo >= 4:
@@ -3223,8 +3433,8 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                                     kite_floor = 225.0
                                     rush_mult = 4.5 if aiming_at_me else 2.8
 
-                                # Do NOT blindly push backward into a wall when already near wall!
-                                if end_ed < kite_floor and not (start_wc < 28.0 and wc < start_wc - 1.0):
+                                # Do NOT push backward into a wall when already near/pinned at wall!
+                                if end_ed < kite_floor and not (start_wc < 26.0 and (wc < start_wc - 1.0 or wc < 17.5)):
                                     score -= (kite_floor - end_ed) * rush_mult
                                     if end_ed > start_ed:
                                         score += (end_ed - start_ed) * 6.0
@@ -3245,7 +3455,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
 
             moved_dist = math.hypot(x - mx, y - my)
             if m1 != 0 and moved_dist < 8.0 and not cand_bullet_close:
-                score -= 28.0
+                score -= 220.0 if start_wc < 18.0 else 28.0
             # Anti-sitting-duck: keep active combat momentum instead of freezing at spd=0!
             if near_enemies and moved_dist < 14.0 and not ready_to_snap and not laser_lock_boost and not cand_bullet_close:
                 score -= 42.0
@@ -3263,26 +3473,27 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                 min_imminent_hits = hits_flag
 
             if has_threats and flat_segs:
-                stage1_results.append((score, m1, t1, x, y, ang, spd, t_cur, haz_time_acc))
+                s1_key = (m1, t1)
+                prev_s1 = best_s1_by_key.get(s1_key)
+                if prev_s1 is None or score > prev_s1[0]:
+                    best_s1_by_key[s1_key] = (score, m1, t1, x, y, ang, spd, t_cur, haz_time_acc)
 
             if score > best_score:
                 best_score = score
                 best_first_move = m1
                 best_first_turn = t1
 
-        # ---- Stage-2 Closed-Loop Escape Verification (0.45s -> 0.85s) ----
-        # Enabled by C++17 kinematics: verifies top-5 Stage-1 actions don't walk into
-        # an unavoidable bullet trap, WITHOUT causing open-loop horizon paralysis!
-        if has_threats and flat_segs and len(stage1_results) >= 2:
-            stage1_results.sort(key=lambda item: item[0], reverse=True)
-            s2_segs = [fs for fs in flat_segs if fs[5] > 0.44 and fs[4] < 0.86]
+        # ---- Stage-2 Deduplicated Closed-Loop Escape Verification (0.45s -> 0.87s) ----
+        if has_threats and flat_segs and len(best_s1_by_key) >= 2:
+            stage1_ranked = sorted(best_s1_by_key.values(), key=lambda item: item[0], reverse=True)
+            s2_segs = [fs for fs in flat_segs if fs[5] > 0.42 and fs[4] < 0.88]
             if s2_segs:
-                s2_branches = ((1, 0), (-1, 0), (1, -1), (1, 1), (0, 0))
-                s2_dt = p.dt * 6.0  # 0.10s x 4 = 0.40s closed-loop escape window
+                s2_branches = ((1, 0), (-1, 0), (1, -1), (1, 1), (-1, -1), (-1, 1), (0, 0))
+                s2_dt = p.dt * 5.0  # 0.083s x 5 = 0.417s finer closed-loop escape window
                 inv_s2_dt = 1.0 / s2_dt
                 trap_pen = 85000.0 if has_shield else 420000.0
                 best_s2_score = -1e18
-                for s1_sc, m1, t1, sx, sy, sang, sspd, t0_s2, haz0 in stage1_results[:5]:
+                for s1_sc, m1, t1, sx, sy, sang, sspd, t0_s2, haz0 in stage1_ranked[:6]:
                     min_b_hits = 99
                     clean_cnt = 0
                     for bm, bt in s2_branches:
@@ -3290,7 +3501,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                         bt_cur = t0_s2
                         bhaz = haz0
                         bhits = 0
-                        for _ in range(4):
+                        for _ in range(5):
                             bnx, bny, bnang, bnspd = step_fast(
                                 bx, by, bang, bspd, bm, bt, s2_dt,
                                 rad, f_spd, b_spd, acc, dec, t_spd, ()
@@ -3368,7 +3579,7 @@ class Gemini4NeonFreeForAllBot(BaseBot):
                             min_b_hits = bhits
                         if bhits == 0:
                             clean_cnt += 1
-                    adj_sc = s1_sc - min_b_hits * trap_pen + clean_cnt * 6.0
+                    adj_sc = s1_sc - min_b_hits * trap_pen + clean_cnt * 10.0
                     if adj_sc > best_s2_score:
                         best_s2_score = adj_sc
                         best_first_move = m1
