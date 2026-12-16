@@ -169,7 +169,7 @@ struct World {
         return true;
     }
     int focus=1,nearId=1;
-    bool evac=false,duel=false,fetch=false,guarded=false,closeCar=false;
+    bool shieldPush=false,evac=false,duel=false,fetch=false,guarded=false,closeCar=false;
     P waypoint;
     double range=0,face=0,goal=0,desired=0;
     array<vector<Danger>,H+1> danger;
@@ -195,7 +195,10 @@ struct World {
         face=abs(wrap((p-e.z.p).ang()-e.z.a));
         lastId=e.id;
         duel=clear(p,e.z.p) && range<510 && (!evac||range<105);
-        const bool advantage=guarded||me.item==1||face>1.65;
+        // 撤离优先。护盾还够接近对手或能及时开启时，才把它计为主动接近的优势。
+        shieldPush=!evac && ammo>0 && e.shield<=0 &&
+                   (me.shield>.65 || (me.item==1 && me.ttl>.4));
+        const bool advantage=shieldPush||face>1.65;
         desired=(advantage?117.:245.)+50*(ammo<2)+45*(e.shield>0);
         if(final)desired=140;
         goal=offset.ang();
@@ -222,14 +225,23 @@ struct World {
         }
         int pick=start;best=1e10;
         P target=p,enemy=ts[nearId].z.p;
+        // 前半局远离对手且没有道具可争时，先占靠近中心的岔路口，给下一次转点留出多个方向。
+        const bool roam=!evac && !duel && !shieldPush && !me.item && items.empty() && nd>300 && left>60;
         for(int i=0;i<N;i++){
             if(cost[i]>1e8||risk[i])continue;
             P pt=center(i);
             double d=(enemy-pt).len();
-            double val=cost[i]*.61+.012*abs(d-(advantage?139:277))-.26*adj[i].size();
-            if(!evac && d<495 && clear(pt,enemy))val-=1.5;
-            if(evac)val=cost[i]-.14*adj[i].size();
-            else if(d<180 && !advantage)val+=(180-d)*.023;
+            double val;
+            if(evac){
+                val=cost[i]-.14*adj[i].size();
+            }else if(roam){
+                P mid{50.*W,50.*R};
+                val=.35*cost[i]+.008*(pt-mid).len()-.48*adj[i].size()+.012*max(0.,300-d);
+            }else{
+                val=cost[i]*.61+.012*abs(d-(advantage?139:277))-.26*adj[i].size();
+                if(d<495 && clear(pt,enemy))val-=1.5;
+            }
+            if(!evac && d<180 && !advantage)val+=(180-d)*.023;
             if(val<best)best=val,pick=i,target=pt;
         }
         // 道具具有占领和阻断双重收益。按手中资源和对手剩余路程折价。
@@ -246,7 +258,7 @@ struct World {
             double val=cost[c]-value+(enemyD+80<(a.p-p).len()?3.:0);
             if(val<best)best=val,pick=c,target=a.p,fetch=true;
         }
-        if(!evac && !fetch && !duel && (target-p).len()<24 && nd>300){
+        if(!roam && !evac && !fetch && !duel && (target-p).len()<24 && nd>300){
             // 长时间无接触时向有岔路的邻格移动，避免停在封闭角落。
             for(int c:adj[start])if(!risk[c] && (center(c)-enemy).len()<nd+25){
                 pick=c;target=center(c);break;
@@ -376,6 +388,8 @@ struct World {
                     P q=e.z.p;
                     double path=s.start+clamp((q-s.a).dot(dir),0.,s.len);
                     double time=max(0.,(path-25)/sp);
+                    // 库存越低，越要为近战留弹。散弹、最终决战和对方蓄力时仍按原来的收益判断。
+                    if(!fan && !final && e.charge<=0 && ammo<6 && path>130+35*ammo)continue;
                     if(time>1.43 || (time>1.0 && ammo<6))continue;
                     if(dist2(q,s.a,s.b)>pow(22+min(88.,time*165),2))continue;
                     P vel=unit(e.z.a)*e.z.v;
@@ -490,6 +504,12 @@ struct World {
         path.cost=cost;
         return path;
     }
+    // 引擎先使用道具、再移动和拾取。用选定动作的落点判断能否在旧道具被覆盖前激活它。
+    bool willPickUp(P next)const{
+        for(const auto& item:items)
+            if((next-item.p).len2()<=24*24)return true;
+        return false;
+    }
     void act(double* out){
         plan();forecast();
         int laser=laserAim();
@@ -518,9 +538,11 @@ struct World {
             int k=phase%period;
             move=k<advance?1:-1;cut=(k<advance?advance:period)-k;
             after=-move;
-            if(range<178 && face<1.15 && !guarded){move=-1;cut=18;after=-1;}
-            if(range>138 && (guarded||face>2.2) && ammo>0){move=1;cut=14;after=0;}
-            if(abs(err)>1.5)move=-move;
+            if(range<178 && face<1.15 && !shieldPush){move=-1;cut=18;after=-1;}
+            if(range>148 && (guarded||face>1.8) && ammo>0){move=1;cut=14;after=0;}
+            if(shieldPush && range>90){move=after=1;cut=21;}
+            // 背对目标时两段位移都要反向，保持原计划的进退顺序。
+            if(abs(err)>1.5){move=-move;after=-after;}
         }else{
             double d=(waypoint-p).len();
             move=d>9 && abs(err)<1.12;
@@ -558,15 +580,15 @@ struct World {
             }
         }
         auto [m,t]=best.key[1];
-        bool shield=me.item==1 && !guarded && (best.hit<=23 ||
-                      (duel && (range<122 || (range<158&&face<.36))) || (duel&&me.ttl<1));
-        bool fan=me.item==3 && duel && range<275 && ammo>=2;
+        const bool useFan=me.item==3 && duel && range<275 && ammo>=2;
         double quality=0;
         if(ammo>0 && cool<=dt && !turningLaser){
             for(int tt:{t,0,-1,1}){
                 if(tt!=t && earliest<=12)continue;
                 Body x=step(me.z,m,tt,closeCar);
-                double val=shot(x,fan||me.fan>0);
+                // 转向会改变落点，预先激活散弹时也要检查两侧的回弹。
+                bool fan=useFan || me.fan>0 || (me.item==3 && willPickUp(x.p));
+                double val=shot(x,fan);
                 if(val>quality+(tt==t?0:.08)){
                     if(tt!=t && earliest<=H){
                         auto save=saved[1];
@@ -579,6 +601,10 @@ struct World {
             }
         }
         for(int i=1;i<=H;i++)saved[i]=i<=max(21,lastRisk)?best.key[i]:Key{8,0};
-        out[0]=m;out[1]=t;out[2]=quality>0;out[3]=shield||(fan && quality>0);
+        bool replacingItem=(me.item==1 || me.item==3) && willPickUp(step(me.z,m,t,closeCar).p);
+        bool shield=me.item==1 && !guarded && (replacingItem || best.hit<=23 ||
+                    (duel && (range<122 || (range<158&&face<.36) || me.ttl<1)));
+        bool fan=(me.item==3 && replacingItem) || (useFan && quality>0);
+        out[0]=m;out[1]=t;out[2]=quality>0;out[3]=shield||fan;
     }
 };
