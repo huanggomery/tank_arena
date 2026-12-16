@@ -30,8 +30,9 @@ export interface MatchFormDraft {
 
 export const FALLBACK_BOTS: BotDescriptor[] = [
   { id: 'baseline_novice', name: '新手', source: 'builtin' },
-  { id: 'baseline_expert', name: '专家', source: 'builtin' },
-  { id: 'baseline_master', name: '大师', source: 'builtin' },
+  { id: 'baseline_master', name: '高手', source: 'builtin' },
+  { id: 'baseline_nova', name: '星弧', source: 'builtin', supported_modes: ['free_for_all'] },
+  { id: 'baseline_zenith', name: '天顶', source: 'builtin', supported_modes: ['free_for_all'] },
 ];
 
 export function stripBotDisplayName(rawName: string): string {
@@ -63,11 +64,13 @@ export function normalizeBotDescriptors(rawBots: unknown): BotDescriptor[] {
     seen.add(id);
     const rawName = typeof obj.name === 'string' && obj.name.trim() ? obj.name : id;
     const source = typeof obj.source === 'string' ? obj.source : 'builtin';
-    out.push({
-      id,
-      name: stripBotDisplayName(rawName),
-      source,
-    });
+    const bot: BotDescriptor = { id, name: stripBotDisplayName(rawName), source };
+    if (Array.isArray(obj.supported_modes)) {
+      bot.supported_modes = obj.supported_modes.filter(
+        (mode): mode is GameModeId => mode === 'free_for_all' || mode === 'deathmatch',
+      );
+    }
+    out.push(bot);
   }
   return out.length > 0 ? out : [...FALLBACK_BOTS];
 }
@@ -134,17 +137,36 @@ export function updateSeatSelectionUnique(
   return updated;
 }
 
+export function supportsMode(bot: BotDescriptor, mode: GameModeId): boolean {
+  return bot.supported_modes?.includes(mode) ?? true;
+}
+
+// 根据当前阵容实时校验，让切换模式和直接换人得到相同提示，并保留用户的选择。
+export function botModeError(
+  draft: MatchFormDraft,
+  bots: ReadonlyArray<BotDescriptor> = FALLBACK_BOTS,
+): string | null {
+  const selected = new Set(draft.seats.map((seat) => seat.selection));
+  const blocked = bots.filter(
+    (bot) => selected.has(`bot:${bot.id}`) && !supportsMode(bot, draft.modeId),
+  );
+  if (!blocked.length) return null;
+  const names = blocked.map((bot) => `「${bot.name}」`).join('、');
+  return `${names}仅支持大乱斗，请更换选手或切换模式。`;
+}
+
 export function addSeatToDraft(
   seats: SeatDraft[],
   bots: ReadonlyArray<BotDescriptor> = FALLBACK_BOTS,
+  mode: GameModeId = 'free_for_all',
 ): SeatDraft[] {
   if (seats.length >= MAX_PLAYERS) return seats;
   const usedColors = new Set(seats.map((s) => s.color));
   const nextColor =
     TANK_PALETTE.find((c) => !usedColors.has(c)) ??
     TANK_PALETTE[seats.length % TANK_PALETTE.length];
-  const safeBots = bots.length > 0 ? bots : FALLBACK_BOTS;
-  const chosenBot = safeBots[seats.length % safeBots.length] ?? safeBots[0];
+  const safeBots = (bots.length > 0 ? bots : FALLBACK_BOTS).filter((b) => supportsMode(b, mode));
+  const chosenBot = safeBots[seats.length % safeBots.length] ?? FALLBACK_BOTS[0];
   const uid = `seat_${Date.now()}_${seats.length + 1}`;
   return [
     ...seats,
@@ -176,8 +198,10 @@ export function buildMatchConfigPayload(
   draft: MatchFormDraft,
   bots: BotDescriptor[] = FALLBACK_BOTS,
 ): MatchConfigPayload {
+  const error = botModeError(draft, bots);
+  if (error) throw new Error(error);
   const botMap = new Map(bots.map((b) => [b.id, b]));
-  const fallbackBotId = bots[0]?.id ?? 'baseline_novice';
+  const fallbackBotId = bots.find((b) => supportsMode(b, draft.modeId))?.id ?? 'baseline_novice';
   const activeSeats = draft.seats.slice(0, MAX_PLAYERS);
   while (activeSeats.length < MIN_PLAYERS) {
     const idx = activeSeats.length;

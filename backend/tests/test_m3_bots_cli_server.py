@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tank_arena.cli.main import main as cli_main
@@ -68,8 +69,8 @@ def test_headless_match_writes_replay_json() -> None:
         mode=ModeConfig(mode_id="free_for_all", ffa_num_rounds=2, ffa_round_duration_sec=10.0),
         participants=[
             ParticipantConfig(id="n1", name="新手", role="bot", bot_id="baseline_novice"),
-            ParticipantConfig(id="e1", name="专家", role="bot", bot_id="baseline_expert"),
-            ParticipantConfig(id="m1", name="大师", role="bot", bot_id="baseline_master"),
+            ParticipantConfig(id="e1", name="星弧", role="bot", bot_id="baseline_nova"),
+            ParticipantConfig(id="m1", name="高手", role="bot", bot_id="baseline_master"),
         ],
     )
     res = run_headless_match(cfg, seed=7, repo_root=repo_root, save_replay=True)
@@ -432,7 +433,7 @@ def test_fastapi_rest_and_websocket_integration() -> None:
         "participants": [
             {"id": "p1", "name": "P1", "role": "human_p1", "color": "#dc2626", "bot_id": None},
             {"id": "p2", "name": "P2", "role": "human_p2", "color": "#d97706", "bot_id": None},
-            {"id": "b1", "name": "专家", "role": "bot", "color": "#16a34a", "bot_id": "expert"},
+            {"id": "b1", "name": "星弧", "role": "bot", "color": "#16a34a", "bot_id": "nova"},
         ],
     }
     r_create = client.post("/api/matches", json=payload)
@@ -467,7 +468,7 @@ def test_deathmatch_all_dead_with_powerups_and_full_frames() -> None:
         mode=ModeConfig(mode_id="deathmatch", dm_duration_sec=10.0, dm_respawn_delay=1.0),
         powerups=PowerUpConfig(enabled=True, first_spawn_delay=0.1, spawn_interval=0.5),
         participants=[
-            ParticipantConfig(id="e1", name="e1", role="bot", bot_id="baseline_expert"),
+            ParticipantConfig(id="e1", name="新手", role="bot", bot_id="baseline_novice"),
             ParticipantConfig(id="m1", name="m1", role="bot", bot_id="baseline_master"),
         ],
     )
@@ -597,8 +598,8 @@ ffa_final_showdown_blink_sec = 1.5
                 "maze": {"map_size": "medium"},
                 "mode": {"mode_id": "free_for_all", "ffa_num_rounds": 2, "ffa_round_duration_sec": 45},
                 "participants": [
-                    {"id": "e1", "name": "专家", "role": "bot", "color": "#16a34a", "bot_id": "expert"},
-                    {"id": "m1", "name": "大师", "role": "bot", "color": "#2563eb", "bot_id": "master"},
+                    {"id": "e1", "name": "星弧", "role": "bot", "color": "#16a34a", "bot_id": "nova"},
+                    {"id": "m1", "name": "高手", "role": "bot", "color": "#2563eb", "bot_id": "master"},
                 ],
             },
             "seed": 11,
@@ -634,46 +635,67 @@ ffa_final_showdown_blink_sec = 1.5
     assert rc == 0
 
 
-def test_three_tier_builtin_baselines_discovery_aliases_and_runtime() -> None:
-    from tank_arena.bots import BUILTIN_BOTS, ExpertBot, MasterBot, NoviceBot
-    from tank_arena.controllers import discover_bots, load_bot_instance
+def test_builtin_discovery_aliases_and_runtime() -> None:
+    from tank_arena.bots import BUILTIN_BOTS, MasterBot, NovaBot, NoviceBot, ZenithBot
 
-    assert list(BUILTIN_BOTS.keys()) == [
-        "baseline_novice",
-        "baseline_expert",
-        "baseline_master",
+    expected = [
+        ("baseline_novice", "新手", NoviceBot),
+        ("baseline_master", "高手", MasterBot),
+        ("baseline_nova", "星弧", NovaBot),
+        ("baseline_zenith", "天顶", ZenithBot),
     ]
+    discovered = [b for b in discover_bots() if b["source"] == "builtin"]
+    assert [(b["id"], b["name"]) for b in discovered] == [(k, n) for k, n, _ in expected]
+    assert list(BUILTIN_BOTS) == [k for k, _, _ in expected]
+    for bot_id, name, cls in expected:
+        for alias in (bot_id, name, bot_id.removeprefix("baseline_")):
+            assert isinstance(load_bot_instance(alias, mode_id="free_for_all"), cls)
+            if cls in (NoviceBot, MasterBot):
+                assert isinstance(load_bot_instance(alias, mode_id="deathmatch"), cls)
+    for removed in ("expert", "专家", "baseline_expert"):
+        with pytest.raises(KeyError):
+            load_bot_instance(removed, mode_id="free_for_all")
 
-    discovered = {b["id"]: b for b in discover_bots() if b["source"] == "builtin"}
-    assert discovered["baseline_novice"]["name"] == "新手"
-    assert discovered["baseline_expert"]["name"] == "专家"
-    assert discovered["baseline_master"]["name"] == "大师"
-
-    assert isinstance(load_bot_instance("novice", mode_id="free_for_all"), NoviceBot)
-    assert isinstance(load_bot_instance("expert", mode_id="free_for_all"), ExpertBot)
-    assert isinstance(load_bot_instance("master", mode_id="deathmatch"), MasterBot)
-    assert isinstance(load_bot_instance("新手", mode_id="free_for_all"), NoviceBot)
-    assert isinstance(load_bot_instance("专家", mode_id="free_for_all"), ExpertBot)
-    assert isinstance(load_bot_instance("大师", mode_id="deathmatch"), MasterBot)
-
-    for mode_id in ("free_for_all", "deathmatch"):
+    for mode_id, roster in (("free_for_all", expected), ("deathmatch", expected[:2])):
         cfg = MatchConfig(
             mode=ModeConfig(
-                mode_id=mode_id,
-                ffa_num_rounds=2,
-                ffa_round_duration_sec=12.0,
-                dm_duration_sec=12.0,
+                mode_id=mode_id, ffa_num_rounds=2, ffa_round_duration_sec=5, dm_duration_sec=5,
             ),
             participants=[
-                ParticipantConfig(id="n1", name="新手", role="bot", bot_id="baseline_novice"),
-                ParticipantConfig(id="e1", name="专家", role="bot", bot_id="baseline_expert"),
-                ParticipantConfig(id="m1", name="大师", role="bot", bot_id="baseline_master"),
+                ParticipantConfig(id=key, name=name, role="bot", bot_id=key)
+                for key, name, _ in roster
             ],
         )
-        res = run_headless_match(cfg, seed=17, save_replay=False)
-        for pid, stats in res["bot_errors"].items():
-            assert stats["timeout_count"] == 0, f"{pid} timed out in {mode_id}"
-            assert stats["error_count"] == 0, f"{pid} errored in {mode_id}: {stats}"
+        result = run_headless_match(cfg, seed=17, save_replay=False)
+        assert result["rounds_played"] == (2 if mode_id == "free_for_all" else 1)
+        assert set(result["bot_errors"]) == {key for key, _, _ in roster}
+        for stats in result["bot_errors"].values():
+            assert stats["step_count"] > 0
+            assert stats["timeout_count"] == stats["error_count"] == 0, stats
+
+
+@pytest.mark.parametrize(("key", "name"), [("baseline_nova", "星弧"), ("baseline_zenith", "天顶")])
+def test_free_for_all_only_bots_rejected_in_deathmatch(key: str, name: str) -> None:
+    app = create_app()
+    client = TestClient(app)
+    bots = {b["id"]: b for b in client.get("/api/bots").json()["bots"]}
+    assert bots[key]["supported_modes"] == ["free_for_all"]
+    for alias in (key, name, key.removeprefix("baseline_")):
+        with pytest.raises(ValueError, match=name + ".*仅支持大乱斗"):
+            load_bot_instance(alias, mode_id="deathmatch")
+        cfg = MatchConfig(
+            mode=ModeConfig(mode_id="deathmatch"),
+            participants=[
+                ParticipantConfig(id="a", name="高手", role="bot", bot_id="baseline_master"),
+                ParticipantConfig(id="b", name=name, role="bot", bot_id=alias),
+            ],
+        )
+        with pytest.raises(ValueError, match=name):
+            run_headless_match(cfg, save_replay=False)
+        response = client.post("/api/matches", json={"config": cfg.model_dump()})
+        assert response.status_code == 400
+        assert name in response.json()["detail"] and "个人竞技" in response.json()["detail"]
+        assert not app.state.sessions
 
 
 def test_api_match_random_seed_and_restart_variation() -> None:
@@ -686,7 +708,7 @@ def test_api_match_random_seed_and_restart_variation() -> None:
         "mode": {"mode_id": "free_for_all", "ffa_num_rounds": 1, "ffa_round_duration_sec": 30},
         "participants": [
             {"id": "b1", "name": "新手", "role": "bot", "color": "#dc2626", "bot_id": "baseline_novice"},
-            {"id": "b2", "name": "专家", "role": "bot", "color": "#2563eb", "bot_id": "baseline_expert"},
+            {"id": "b2", "name": "高手", "role": "bot", "color": "#2563eb", "bot_id": "baseline_master"},
         ],
     }
 

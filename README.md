@@ -4,7 +4,7 @@
 
 ## 快速启动
 
-环境要求：Python 3.11+（推荐使用 `uv`）与 Node.js 18+。
+环境要求：Python 3.11+（推荐使用 `uv`）、Node.js 18+ 和支持 C++17 的编译器。
 
 ```bash
 # 一键启动后端 (FastAPI + WebSocket) 与前端 (Vite + React)
@@ -53,7 +53,9 @@
 
 ## AI Bot 参赛开发
 
-项目内置低/中/高三档基线 Bot：`baseline_novice`（新手）、`baseline_expert`（专家）、`baseline_master`（大师），并通过 `arena-cli` 为参赛者生成独立工作区：
+新手（`baseline_novice`）和高手（`baseline_master`）支持大乱斗和个人竞技。星弧（`baseline_nova`）和天顶（`baseline_zenith`）仅支持大乱斗，在个人竞技中选择会报错。
+
+使用 `arena-cli` 为参赛者生成独立工作区。
 
 ```bash
 # 在 contestants/<name>/ 下生成普通策略双模式骨架与配置托管文件：
@@ -79,7 +81,7 @@ uv run python review_matches.py --latest --round 1 --timeline
 也可以通过 CLI 直接运行无头对局：
 
 ```bash
-uv run arena-cli run --mode free_for_all --rounds 3 --bots baseline_novice,baseline_expert,baseline_master
+uv run arena-cli run --mode free_for_all --rounds 3 --bots baseline_novice,baseline_master,baseline_nova,baseline_zenith
 ```
 
 ---

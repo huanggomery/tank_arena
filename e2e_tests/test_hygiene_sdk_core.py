@@ -859,7 +859,7 @@ def test_match_config_json_roundtrip_with_participants() -> None:
         mode=ModeConfig(mode_id="deathmatch", dm_duration_sec=120.0),
         participants=[
             ParticipantConfig(id="p1", name="Player 1", role="human_p1", team_id="alpha"),
-            ParticipantConfig(id="b1", name="专家", role="bot", bot_id="expert", team_id="beta"),
+            ParticipantConfig(id="b1", name="高手", role="bot", bot_id="master", team_id="beta"),
         ],
     )
     dumped = cfg.model_dump_json()

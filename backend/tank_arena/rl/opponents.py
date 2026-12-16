@@ -4,8 +4,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from tank_arena.bots import BUILTIN_BOTS
-from tank_arena.controllers.loader import BOT_ALIASES, load_bot_instance
+from tank_arena.controllers.loader import load_bot_instance, resolve_builtin, validate_builtin_mode
 from tank_arena.sdk.base import BaseBot
 from tank_arena.sdk.models import Action, Observation
 
@@ -58,12 +57,14 @@ def resolve_opponent(
     if spec is None:
         return NoopBot()
     if isinstance(spec, BaseBot):
+        validate_builtin_mode(type(spec), mode_id)
         return spec
     if isinstance(spec, str):
         if spec.lower() in ("noop", "idle", "dummy"):
             return NoopBot()
         return load_bot_instance(spec, mode_id=mode_id, repo_root=repo_root)
     if isinstance(spec, type) and issubclass(spec, BaseBot):
+        validate_builtin_mode(spec, mode_id)
         return spec()
     if callable(spec):
         return CallableOpponentBot(spec)
@@ -97,6 +98,7 @@ class OpponentSlot:
             self._factory = NoopBot
             self._instance = NoopBot()
         elif isinstance(spec, BaseBot):
+            validate_builtin_mode(type(spec), mode_id)
             self._instance = spec
         elif isinstance(spec, str):
             low = spec.lower()
@@ -104,9 +106,7 @@ class OpponentSlot:
                 self._factory = NoopBot
                 self._instance = NoopBot()
             else:
-                resolved_id = BOT_ALIASES.get(spec, spec)
-                if resolved_id in BUILTIN_BOTS:
-                    bot_cls = BUILTIN_BOTS[resolved_id]
+                if bot_cls := resolve_builtin(spec, mode_id):
                     self._factory = bot_cls
                     self._instance = bot_cls()
                 else:
@@ -120,6 +120,7 @@ class OpponentSlot:
                     except Exception:
                         self._factory = None
         elif isinstance(spec, type) and issubclass(spec, BaseBot):
+            validate_builtin_mode(spec, mode_id)
             self._factory = spec
             self._instance = spec()
         elif callable(spec):

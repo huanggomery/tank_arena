@@ -30,6 +30,7 @@ from tank_arena.rl import (
     DiscreteActionAdapter,
     MultiDiscreteActionAdapter,
     NoopBot,
+    OpponentSlot,
     RLBotAdapter,
     RawActionAdapter,
     RawActionSpace,
@@ -273,10 +274,10 @@ def test_gym_env_official_check_env() -> None:
     check_env(ffa_env, skip_render_check=True)
     ffa_env.close()
 
-    # 2. Deathmatch against baseline_expert (Discrete(36) + frame_skip=2)
+    # 2. Deathmatch against baseline_master (Discrete(36) + frame_skip=2)
     dm_env = TankArenaGymEnv(
         _small_dm_overrides(duration=5.0),
-        opponents=("baseline_expert",),
+        opponents=("baseline_master",),
         obs_encoder=_MinimalTestEncoder(),
         reward_fn=_EventCountingReward(),
         action_adapter="discrete",
@@ -460,6 +461,15 @@ def test_deathmatch_respawn_and_max_steps_truncation() -> None:
     assert term is False
     assert trunc is True
     env.close()
+
+
+@pytest.mark.parametrize("key", ["baseline_nova", "baseline_zenith"])
+def test_opponent_mode_validation_for_id_class_and_instance(key: str) -> None:
+    bot = resolve_opponent(key, mode_id="free_for_all")
+    for spec in (key, bot.name, type(bot), bot):
+        for factory in (resolve_opponent, OpponentSlot):
+            with pytest.raises(ValueError, match=bot.name + ".*仅支持大乱斗"):
+                factory(spec, mode_id="deathmatch")
 
 
 def test_gym_env_opponent_hot_swap_and_resolver() -> None:
@@ -680,7 +690,7 @@ def test_iter_bot_transitions_for_imitation_learning() -> None:
     # Raw observation mode + include_raw_obs_in_info=True
     raw_transitions = list(
         iter_bot_transitions(
-            bots=("baseline_expert", "noop"),
+            bots=("baseline_master", "noop"),
             config=_small_dm_overrides(duration=5.0),
             episodes=1,
             obs_encoder=None,

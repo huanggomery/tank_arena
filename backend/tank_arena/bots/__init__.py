@@ -1,16 +1,18 @@
-from .baseline_expert import ExpertBot
 from .baseline_master import MasterBot
 from .baseline_novice import NoviceBot
+from .ffa import NovaBot, ZenithBot
 
 BUILTIN_BOTS = {
     "baseline_novice": NoviceBot,
-    "baseline_expert": ExpertBot,
     "baseline_master": MasterBot,
+    "baseline_nova": NovaBot,
+    "baseline_zenith": ZenithBot,
 }
 
 __all__ = [
     "BUILTIN_BOTS",
-    "ExpertBot",
     "MasterBot",
     "NoviceBot",
+    "NovaBot",
+    "ZenithBot",
 ]

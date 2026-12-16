@@ -1083,7 +1083,7 @@ def main() -> int:
         "--opponents",
         type=str,
         default=None,
-        help="可选：以逗号分隔的对手 ID（如 baseline_novice,baseline_expert,baseline_master）；不传则全员镜像自测。",
+        help="可选：以逗号分隔的对手 ID（如 baseline_novice,baseline_master）；不传则全员镜像自测。",
     )
     parser.add_argument(
         "--rounds",
@@ -1508,7 +1508,7 @@ def _rl_guide_md(name: str, cfg: MatchConfig) -> str:
 
 ### 1.2 公平性与加载器规范（必读）
 1. **公平训练边界**：
-   - **允许**：使用自博弈（Self-Play / 历史权重快照）以及平台内置基线（`noop`、`baseline_novice`、`baseline_expert`、`baseline_master`）作为陪练或模仿学习示范来源。
+   - **允许**：使用自博弈（Self-Play / 历史权重快照）以及平台内置基线（`noop`、`baseline_novice`、`baseline_master`，大乱斗还可用 `baseline_nova` 和 `baseline_zenith`）作为陪练或模仿学习示范来源。
    - **禁止**：读取、导入或采集 `contestants/` 目录下其他参赛者的代码与对战轨迹。
 2. **平台热加载器 3 条铁律**：
    - `bot_free_for_all.py` 和 `bot_deathmatch.py` 中**必须直接定义** `BaseBot`（或 `RLBotAdapter`）的具体子类，不能仅导入或赋别名；
@@ -1561,7 +1561,7 @@ from shared import ACTION_ADAPTER, FRAME_SKIP, ContestantObsEncoder, make_reward
 
 encoder = ContestantObsEncoder()
 for tr in iter_bot_transitions(
-    bots=("baseline_master", "baseline_master", "baseline_expert", "baseline_novice"),
+    bots=("baseline_master", "baseline_nova", "baseline_zenith", "baseline_novice"),
     mode_id="free_for_all",
     episodes=20,
     obs_encoder=encoder,
@@ -1603,8 +1603,8 @@ for tr in iter_bot_transitions(
 - **本地验证与延迟体检**：
   ```bash
   # 1. 对抗平台内置基线，直接检验胜率、死因与 15ms 真实耗时（关注 Bot Runtime Health & Latency）
-  uv run python test_local.py --mode free_for_all --opponents baseline_novice,baseline_expert,baseline_master --rounds 3
-  uv run python test_local.py --mode deathmatch --opponents baseline_novice,baseline_expert,baseline_master --duration 60
+  uv run python test_local.py --mode free_for_all --opponents baseline_novice,baseline_master,baseline_nova,baseline_zenith --rounds 3
+  uv run python test_local.py --mode deathmatch --opponents baseline_novice,baseline_master --duration 60
 
   # 2. 复盘最近一场战报与关键帧
   uv run python review_matches.py --latest
@@ -1894,7 +1894,7 @@ def _run_bc_collection_smoke(
 ) -> None:
     count = 0
     for tr in iter_bot_transitions(
-        bots=("baseline_master", "baseline_expert"),
+        bots=("baseline_master", "baseline_novice"),
         mode_id=mode_id,
         episodes=episodes,
         obs_encoder=ContestantObsEncoder(),

@@ -14,6 +14,7 @@ from tank_arena.controllers import (
     find_repo_root,
     load_bot_instance,
 )
+from tank_arena.controllers.loader import resolve_builtin
 from tank_arena.core.config import MatchConfig
 from tank_arena.core.engine import SimulationEngine
 from tank_arena.replay import ReplayRecorder
@@ -74,6 +75,8 @@ class MatchSession:
             for p in self.engine.config.participants:
                 if p.role == "bot":
                     bot_id = p.bot_id or "baseline_novice"
+                    # 在统一启动进程前拦截模式错误，避免错误阵容启动其他选手。
+                    resolve_builtin(bot_id, mode_id)
                     proc_guards[p.id] = ProcessBotGuard(
                         bot_id=p.id,
                         bot_source_id=bot_id,

@@ -9,6 +9,8 @@ import {
 import {
   type MatchFormDraft,
   addSeatToDraft,
+  botModeError,
+  supportsMode,
   clampInt,
   clampNumber,
   removeSeatFromDraft,
@@ -121,6 +123,8 @@ export function SetupModal({
 }: SetupModalProps) {
   if (!open) return null;
 
+  const modeError = botModeError(draft, bots);
+  const visibleError = modeError ?? errorMessage;
   const contestants = bots.filter((b) => b.source === 'contestant');
   const builtins = bots.filter((b) => b.source !== 'contestant');
   const fallbackBotId = bots[0]?.id ?? 'baseline_novice';
@@ -149,7 +153,7 @@ export function SetupModal({
             </button>
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || Boolean(modeError)}
               onClick={onStartMatch}
               className="px-3.5 py-1 rounded-md bg-zinc-900 text-white text-xs font-semibold hover:bg-zinc-700 disabled:opacity-50"
             >
@@ -158,9 +162,9 @@ export function SetupModal({
           </div>
         </div>
 
-        {errorMessage && (
-          <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-            {errorMessage}
+        {visibleError && (
+          <div role="alert" className="mx-4 mt-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+            {visibleError}
           </div>
         )}
 
@@ -372,7 +376,7 @@ export function SetupModal({
                         <optgroup label="内置基线">
                           {builtins.map((b) => (
                             <option key={b.id} value={`bot:${b.id}`}>
-                              {b.name}
+                              {b.name}{!supportsMode(b, draft.modeId) && '（仅大乱斗）'}
                             </option>
                           ))}
                         </optgroup>
@@ -400,7 +404,7 @@ export function SetupModal({
             <button
               type="button"
               disabled={draft.seats.length >= MAX_PLAYERS}
-              onClick={() => patch({ seats: addSeatToDraft(draft.seats, bots) })}
+              onClick={() => patch({ seats: addSeatToDraft(draft.seats, bots, draft.modeId) })}
               className="w-full py-1.5 rounded-lg border border-dashed border-[#d4d4d8] bg-white hover:border-zinc-900 text-xs font-semibold text-zinc-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {draft.seats.length >= MAX_PLAYERS

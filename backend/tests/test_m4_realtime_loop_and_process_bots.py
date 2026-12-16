@@ -417,7 +417,7 @@ def test_match_session_with_process_bots_e2e_and_cleanup() -> None:
         mode=ModeConfig(mode_id="free_for_all", ffa_num_rounds=1, ffa_round_duration_sec=15.0),
         participants=[
             ParticipantConfig(id="b1", name="Novice", role="bot", bot_id="baseline_novice"),
-            ParticipantConfig(id="b2", name="Expert", role="bot", bot_id="baseline_expert"),
+            ParticipantConfig(id="b2", name="天顶", role="bot", bot_id="baseline_zenith"),
         ],
     )
     session = MatchSession(cfg, seed=11, save_replay=False, use_process_bots=True)
@@ -433,6 +433,7 @@ def test_match_session_with_process_bots_e2e_and_cleanup() -> None:
         stats = session.bot_coordinator.stats_dict_all()
         assert stats["b1"]["step_count"] >= 1
         assert stats["b2"]["step_count"] >= 1
+        assert stats["b2"]["error_count"] == stats["b2"]["timeout_count"] == 0
 
         # Restart reloads bots cleanly without leaking old processes
         old_guards = list(session.bot_coordinator.guards.values())

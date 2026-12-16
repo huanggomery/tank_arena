@@ -49,6 +49,7 @@ export interface PowerUpMeta {
 }
 
 export interface BotDescriptor {
+  supported_modes?: GameModeId[];
   id: string;
   name: string;
   source: 'builtin' | 'contestant' | string;

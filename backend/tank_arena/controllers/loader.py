@@ -27,14 +27,14 @@ def find_repo_root(start: Path | None = None) -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-def discover_bots(repo_root: Path | None = None) -> list[dict[str, str]]:
+def discover_bots(repo_root: Path | None = None) -> list[dict[str, Any]]:
     """Discover compliant contestants/<name>/ directories and built-in baselines.
 
     A contestant directory is valid iff it provides all required mode entrypoints
     (bot_free_for_all.py and bot_deathmatch.py).
     """
     root = find_repo_root(repo_root)
-    results: list[dict[str, str]] = []
+    results: list[dict[str, Any]] = []
 
     contestants_dir = root / "contestants"
     if contestants_dir.is_dir():
@@ -51,13 +51,10 @@ def discover_bots(repo_root: Path | None = None) -> list[dict[str, str]]:
                 )
 
     for bot_id, bot_cls in BUILTIN_BOTS.items():
-        results.append(
-            {
-                "id": bot_id,
-                "name": getattr(bot_cls, "name", bot_id),
-                "source": "builtin",
-            }
-        )
+        descriptor: dict[str, Any] = {"id": bot_id, "name": bot_cls.name, "source": "builtin"}
+        if modes := getattr(bot_cls, "supported_modes", None):
+            descriptor["supported_modes"] = list(modes)
+        results.append(descriptor)
 
     return results
 
@@ -119,12 +116,26 @@ def load_bot_from_file(bot_file: Path, module_tag: str | None = None) -> BaseBot
 
 BOT_ALIASES: dict[str, str] = {
     "novice": "baseline_novice",
-    "expert": "baseline_expert",
     "master": "baseline_master",
-    "新手": "baseline_novice",
-    "专家": "baseline_expert",
-    "大师": "baseline_master",
+    "nova": "baseline_nova",
+    "zenith": "baseline_zenith",
+    **{cls.name: bot_id for bot_id, cls in BUILTIN_BOTS.items()},
 }
+
+
+def validate_builtin_mode(bot_cls: type[BaseBot], mode_id: str) -> None:
+    if bot_cls in BUILTIN_BOTS.values():
+        modes = getattr(bot_cls, "supported_modes", None)
+        if modes and mode_id not in modes:
+            raise ValueError(f"「{bot_cls.name}」仅支持大乱斗，无法参加个人竞技。")
+
+
+def resolve_builtin(bot_id: str, mode_id: str) -> type[BaseBot] | None:
+    """先校验模式，允许对局在启动任何选手进程前检查整份名单。"""
+    bot_cls = BUILTIN_BOTS.get(BOT_ALIASES.get(bot_id, bot_id))
+    if bot_cls is not None:
+        validate_builtin_mode(bot_cls, mode_id)
+    return bot_cls
 
 
 def load_bot_instance(
@@ -134,9 +145,8 @@ def load_bot_instance(
     repo_root: Path | None = None,
 ) -> BaseBot:
     """Load a bot instance by id and game mode (strictly loads contestants/<id>/bot_<mode_id>.py)."""
-    resolved_id = BOT_ALIASES.get(bot_id, bot_id)
-    if resolved_id in BUILTIN_BOTS:
-        return BUILTIN_BOTS[resolved_id]()
+    if bot_cls := resolve_builtin(bot_id, mode_id):
+        return bot_cls()
 
     root = find_repo_root(repo_root)
     contestant_dir = root / "contestants" / bot_id

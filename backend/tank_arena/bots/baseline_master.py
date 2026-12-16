@@ -28,9 +28,9 @@ from ._params import BotParams, wrap_angle
 
 
 class MasterBot(BaseBot):
-    """High-tier baseline ('大师'): long-horizon dodge, 1-2 bounce bank shots, weapon & mode mastery."""
+    """高手根据模式选择行动，结合长期预判和反弹路径规划。"""
 
-    name = "大师"
+    name = "高手"
 
     def __init__(self) -> None:
         self.params: BotParams = BotParams()
