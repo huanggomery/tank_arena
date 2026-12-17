@@ -50,7 +50,7 @@
 ### 2.3 推荐开发与迭代闭环
 1. 阅读本文档，重点结合第四节**正式比赛固定赛制规则**以及 `arena_physics.py`、`game_params.py` 掌握精确物理判定。
 2. 分别编写 `bot_free_for_all.py` 与 `bot_deathmatch.py`（共享逻辑可放 `shared.py`）。
-3. 使用 `test_local.py` 在正式赛配置（大图 `16×11`、1 HP、开启自伤与道具）下，覆盖不同参战人数（如 2 / 4 / 6 / 8 人）开展本地镜像自测。
+3. 使用 `test_local.py` 在正式赛配置（大图 `16×11`、1 HP、开启自伤与道具）下，覆盖不同参战人数（如 2 / 4 / 6 / 8 人）进行镜像自测，或通过 `--opponents` 与内置基线对战（见第五节）。
 4. 通过终端战报与 `review_matches.py` 分析死因分布、单步耗时和阵亡前关键帧，持续迭代优化。
 
 ---
@@ -66,7 +66,7 @@
 ├── SDK_SPEC.md          # 【平台提供】本参赛指南与规范（只读）
 ├── game_params.py       # 【平台提供】默认参数快照与实时配置解析（只读）
 ├── arena_physics.py     # 【平台提供】与引擎 1:1 对齐的底层物理与判定函数（只读）
-├── test_local.py        # 【平台提供】本地全员镜像自测脚本（只读）
+├── test_local.py        # 【平台提供】本地镜像与基线对战自测脚本（只读）
 ├── review_matches.py    # 【平台提供】本地战报复盘与棋谱分析脚本（只读）
 └── self_test_logs/      # 【自动生成】本地自测输出的结构化战报 JSON
 ```
@@ -208,8 +208,30 @@ uv run python test_local.py --help
 uv run python review_matches.py --help
 ```
 
-### 常用自测命令（`test_local.py`）
-默认使用当前赛季配置（大图 `16×11`、开启道具、1 HP、开启反弹自伤），并将全部席位实例化为你当前的参赛程序（全员镜像对战），输出排行榜、死因统计、步耗时与阵亡前关键帧，同时将完整战报 JSON 保存至 `./self_test_logs/`：
+两种自测默认使用当前赛季配置（大图 `16×11`、开启道具、1 HP、开启反弹自伤）。脚本输出排行榜、死因统计、步耗时与阵亡前关键帧，默认将完整战报保存到 `./self_test_logs/`。
+
+### 与内置基线对战（`test_local.py --opponents`）
+
+| 基线 | 对手 ID | 实力定位 | 支持模式 |
+| --- | --- | --- | --- |
+| 新手 | `baseline_novice` | 入门水平，以直线射击和近距离闪避为主。 | 大乱斗、个人竞技 |
+| 高手 | `baseline_master` | 进阶水平，能预判弹道，利用反弹射击绕过掩体。 | 大乱斗、个人竞技 |
+| 星弧 | `baseline_nova` | 具备大乱斗争冠实力，擅长在混战中抢占有利位置、争夺道具。 | 仅大乱斗 |
+| 天顶 | `baseline_zenith` | 大乱斗顶尖水平，善于预判对手走位，抓住短暂破绽得分。 | 仅大乱斗 |
+
+用英文逗号分隔 1～7 个对手 ID，可重复填写。你的 Bot 占第一席，其余席位按列表顺序分配。指定 `--opponents` 后，`--players` 不生效。
+
+```bash
+# 5 人大乱斗，你的 Bot 与全部 4 个基线同场竞技
+uv run python test_local.py --mode free_for_all --opponents baseline_novice,baseline_master,baseline_nova,baseline_zenith
+
+# 3 人个人竞技，你的 Bot 对战新手和高手
+uv run python test_local.py --mode deathmatch --opponents baseline_novice,baseline_master
+```
+
+### 镜像自测（`test_local.py --players`）
+
+不指定 `--opponents` 时，全部席位都使用你的参赛程序。`--players` 设置总人数，默认为 4 人。
 
 ```bash
 # 1. 快速跑 1 小局正式赛默认配置的大乱斗镜像自测（4 人，大图 16x11，120s）

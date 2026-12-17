@@ -161,11 +161,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             f"本地自测模拟脚本（选手：{CONTESTANT_NAME}）。\n"
-            "默认将全部席位实例化为你当前目录下的对应模式程序（全员镜像对战），\n"
+            "默认进行全员镜像对战，也可用 --opponents 指定内置基线。\n"
             "模拟结束后输出排行榜、死因分布、耗时统计与阵亡前关键帧，并将完整战报写入 ./self_test_logs/。"
         ),
         epilog=(
-            "常用示例:\n"
+            "内置基线（--opponents）\n"
+            "  大乱斗和个人竞技均可选：新手 baseline_novice、高手 baseline_master\n"
+            "  仅大乱斗可选：星弧 baseline_nova、天顶 baseline_zenith（个人竞技选择会报错）\n"
+            "\n"
+            "基线对战示例（5 人大乱斗、3 人个人竞技）\n"
+            "  uv run python test_local.py --mode free_for_all --opponents baseline_novice,baseline_master,baseline_nova,baseline_zenith\n"
+            "  uv run python test_local.py --mode deathmatch --opponents baseline_novice,baseline_master\n"
+            "\n"
+            "镜像自测示例\n"
             "  uv run python test_local.py\n"
             "  uv run python test_local.py --mode free_for_all --players 6 --rounds 2 --duration 45 --map-size medium --hp 2 --no-self-damage\n"
             "  uv run python test_local.py --mode deathmatch --players 4 --duration 60 --cols 9 --rows 6 --timeline\n"
@@ -183,13 +191,13 @@ def main() -> int:
         "--players",
         type=int,
         default=4,
-        help="参战总人数（范围 2~8，默认 4）。未指定 --opponents 时全员均为当前参赛程序。",
+        help="镜像自测总人数（2～8，默认 4）。指定 --opponents 后此参数不生效。",
     )
     parser.add_argument(
         "--opponents",
         type=str,
         default=None,
-        help="可选：以逗号分隔的对手 ID（如 baseline_novice,baseline_master）；不传则全员镜像自测。",
+        help="用英文逗号分隔 1～7 个对手 ID，可重复。你的 Bot 占第一席，其余席位按列表顺序分配。可选基线见下方。",
     )
     parser.add_argument(
         "--rounds",
