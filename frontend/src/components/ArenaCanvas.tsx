@@ -15,6 +15,7 @@ import {
   worldToCanvas,
 } from '../utils/canvasMath';
 import { getReadableAccentColor, isLightColor } from '../utils/color';
+import { drawReplayShots, type ShotOverlay } from '../utils/drawReplayShots';
 import { MiniTankIcon } from './MiniTankIcon';
 
 interface ArenaCanvasProps {
@@ -27,6 +28,7 @@ interface ArenaCanvasProps {
   onOpenSetup: () => void;
   onShowSummary?: () => void;
   isReplay?: boolean;
+  shotOverlay?: ShotOverlay;
 }
 
 interface ActiveHitFx {
@@ -139,6 +141,7 @@ export function ArenaCanvas({
   onOpenSetup,
   onShowSummary,
   isReplay = false,
+  shotOverlay,
 }: ArenaCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -169,6 +172,7 @@ export function ArenaCanvas({
   }, [mapInfo]);
 
   const renderDataRef = useRef({
+    shotOverlay,
     mapInfo,
     stateData,
     eventLasers,
@@ -177,6 +181,7 @@ export function ArenaCanvas({
     innerWalls: partitionedWalls.innerWalls,
   });
   renderDataRef.current = {
+    shotOverlay,
     mapInfo,
     stateData,
     eventLasers,
@@ -265,6 +270,7 @@ export function ArenaCanvas({
         mapInfo: curMap,
         stateData: curState,
         eventLasers: curLasers,
+        shotOverlay: overlay,
         explosions: curExplosions,
         outerWalls,
         innerWalls,
@@ -676,6 +682,9 @@ export function ArenaCanvas({
         }
         ctx.restore();
       }
+
+      // 轨迹盖在普通子弹上方，坦克和爆炸仍位于最上层。
+      if (stateData && overlay) drawReplayShots(ctx, layout, stateData.tick, overlay);
 
       // 7. Tanks
       let hasActiveAnim = false;
@@ -1228,7 +1237,7 @@ export function ArenaCanvas({
       return;
     }
     scheduleDraw();
-  }, [mapInfo, stateData, eventLasers, explosions, modeId, scheduleDraw]);
+  }, [mapInfo, stateData, eventLasers, explosions, modeId, shotOverlay, scheduleDraw]);
 
   return (
     <div

@@ -199,8 +199,11 @@ class ReplayRecorder:
                 )
         lasers_out: list[Any] | None = laser_entries if laser_entries else None
 
+        # 仅给全帧录像中的击杀事件附加弹道。旧版播放器可以忽略这个可选字段。
         vis_events = [
-            ev
+            {**ev, "bullet_path": step.fatal_shots[ev["victim_id"]]}
+            if ev.get("type") == "tank_killed" and ev.get("victim_id") in step.fatal_shots
+            else ev
             for ev in step.events
             if ev.get("type")
             in {

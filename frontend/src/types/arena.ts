@@ -148,6 +148,9 @@ export interface LaserBeamDto {
   kind?: 'beam' | 'aim';
 }
 
+// 反弹发生在帧内，保留小数帧才能正确插值两侧的飞行位置。
+export type ShotPoint = [tick: number, x: number, y: number];
+
 export interface ArenaEvent {
   type: string;
   tick?: number;
@@ -156,6 +159,7 @@ export interface ArenaEvent {
   victim_id?: string;
   cause?: string;
   shooter_id?: string;
+  bullet_path?: ShotPoint[];
   points?: LaserPoint[];
   [key: string]: unknown;
 }

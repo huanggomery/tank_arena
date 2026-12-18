@@ -24,6 +24,7 @@ from tank_arena.core.types import (
     GameEvent,
     HeldItemState,
     PowerUpPickup,
+    ShotPoint,
     StepResult,
     TankState,
     WallSegment,
@@ -112,6 +113,7 @@ class SimulationEngine:
             mode_id=self.config.mode.mode_id,
         )
         self._step_events: list[GameEvent] = []
+        self._fatal_shots: dict[str, list[ShotPoint]] = {}
         self._laser_flashes: list[_LaserFlash] = []
         self._cached_wall_views: tuple[WallView, ...] | None = None
         self._cached_walls_sig: tuple[int, bool, int, int] | None = None
@@ -407,13 +409,19 @@ class SimulationEngine:
             victim = self.world.tanks.get(spawn.hit_target_id)
             if victim is not None:
                 cause = "ricochet" if spawn.bounce_count > 0 else "direct_hit"
-                self.apply_damage(
+                dealt = self.apply_damage(
                     victim=victim,
                     attacker_id=tank.id,
                     amount=1,
                     source="bullet",
                     cause=cause,
                 )
+                # 枪口直接击杀时没有飞行帧，用同帧的炮口路径标记命中。
+                if dealt and not victim.alive:
+                    self._fatal_shots[victim.id] = [
+                        (self.world.tick - 1, tank.x, tank.y),
+                        (self.world.tick, spawn.x, spawn.y),
+                    ]
             return None
         if spawn.destroyed:
             return None
@@ -431,6 +439,8 @@ class SimulationEngine:
             bounces_made=spawn.bounce_count,
             age=0.0,
             alive=True,
+            # 出膛后本帧还会步进一次，起点对应本帧开始的时刻。
+            trail=[(self.world.tick - 1, spawn.x, spawn.y)],
         )
         self.world.bullets.append(bullet)
         self.emit_event("bullet_fired", bullet_id=bullet_id, owner_id=tank.id)
@@ -643,6 +653,21 @@ class SimulationEngine:
                 max_substeps=phys.ccd_max_substeps,
                 target_filter=_can_hit,
             )
+            # 同一子弹的各段随弹体保存，霰弹、同时命中和反弹自伤都按实际弹体区分。
+            # 碰撞帧内可能有多次反弹，按累计路程还原每个折点的时刻。
+            if res.bounces_this_step or res.hit_target_id is not None:
+                start = self.world.tick - 1
+                if not bullet.trail:
+                    bullet.trail.append((start, bullet.x, bullet.y))
+                step_length = math.hypot(bullet.vx, bullet.vy) * dt
+                distance = 0.0
+                # 普通帧的最后一点是步进终点，只有击中目标时才把终点写入轨迹。
+                count = res.bounces_this_step + int(res.hit_target_id is not None)
+                for i in range(count):
+                    a, b = res.path_points[i], res.path_points[i + 1]
+                    distance += math.dist(a, b)
+                    at = start + min(1.0, distance / step_length) if step_length else start
+                    bullet.trail.append((at, b[0], b[1]))
             bullet.x = res.x
             bullet.y = res.y
             bullet.vx = res.vx
@@ -660,13 +685,15 @@ class SimulationEngine:
                         cause = "ricochet"
                     else:
                         cause = "direct_hit"
-                    self.apply_damage(
+                    dealt = self.apply_damage(
                         victim=victim,
                         attacker_id=bullet.owner_id,
                         amount=1,
                         source="bullet",
                         cause=cause,
                     )
+                    if dealt and not victim.alive:
+                        self._fatal_shots[victim.id] = bullet.trail
                 bullet.alive = False
                 continue
 
@@ -706,6 +733,7 @@ class SimulationEngine:
         dt = phys.dt
         action_map = actions or {}
         self._step_events = []
+        self._fatal_shots = {}
 
         self.world.tick += 1
         self.world.elapsed += dt
@@ -861,6 +889,7 @@ class SimulationEngine:
             events=event_dicts,
             standings=standings,
             state_snapshot=snapshot,
+            fatal_shots=self._fatal_shots if build_snapshot else {},
         )
 
     def get_walls_view(self) -> tuple[WallView, ...]:

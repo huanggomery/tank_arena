@@ -79,6 +79,10 @@ class TankState:
     eliminated_order: int | None = None
 
 
+# 回放弹道顶点按（逻辑帧，横坐标，纵坐标）保存，帧的小数部分表示帧内碰撞时刻。
+ShotPoint = tuple[float, float, float]
+
+
 @dataclass
 class BulletState:
     id: str
@@ -91,6 +95,8 @@ class BulletState:
     bounces_made: int = 0
     age: float = 0.0
     alive: bool = True
+    # 只记录出膛点和反弹点，直线段由回放按时间插值。
+    trail: list[ShotPoint] = field(default_factory=list)
 
 
 @dataclass
@@ -200,6 +206,8 @@ class StepResult:
     events: list[dict[str, Any]]
     standings: list[dict[str, Any]]
     state_snapshot: dict[str, Any]
+    # 仅供录像写入器使用，实时快照和选手观测不携带弹道历史。
+    fatal_shots: dict[str, list[ShotPoint]] = field(default_factory=dict)
 
     def snapshot(self) -> dict[str, Any]:
         return self.state_snapshot

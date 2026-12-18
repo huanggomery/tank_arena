@@ -13,6 +13,7 @@ import type {
   WsStateFrame,
 } from '../types/arena';
 import { formatClock } from '../utils/canvasMath';
+import { FADE_SECONDS, readFatalShot, type FatalShot } from '../utils/replayShots';
 import { ArenaCanvas } from './ArenaCanvas';
 import { Sidebar } from './Sidebar';
 
@@ -45,6 +46,7 @@ interface RoundTimeline {
   duration: number;
   frames: ExpandedFrame[];
   markers: TimelineMarker[];
+  shotsByTick: Map<number, FatalShot[]>;
 }
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
@@ -60,6 +62,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
 
   for (const r of payload.rounds) {
     const frames: ExpandedFrame[] = [];
+    const shotsByTick = new Map<number, FatalShot[]>();
     const rawMarkers: Array<{ frameIdx: number; kind: 'kill' | 'final_showdown'; title: string }> = [];
 
     let curPowerups: PowerUpDto[] = [];
@@ -169,6 +172,16 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
 
       for (const ev of events) {
         if (ev.type === 'tank_killed') {
+          // 每小局只建一次索引。每帧引用同一条轨迹，允许多发致命子弹同时在场。
+          const owner = participants.findIndex((p) => p.id === ev.killer_id);
+          const shot = readFatalShot(r.frames, index, ev, owner, 1 / fps);
+          if (shot) {
+            for (let t = shot.start; t < shot.hit + FADE_SECONDS * fps; t++) {
+              const shots = shotsByTick.get(t);
+              if (shots) shots.push(shot);
+              else shotsByTick.set(t, [shot]);
+            }
+          }
           const vid = String(ev.victim_id ?? '');
           const vt = tanks.find((t) => t.id === vid);
           if (vt) {
@@ -239,6 +252,7 @@ function buildRoundTimelines(payload: ReplayFramesPayload): {
       duration: r.duration_sec > 0 ? r.duration_sec : lastRoundElapsed,
       frames,
       markers,
+      shotsByTick,
     });
   }
 
@@ -258,6 +272,8 @@ export function ReplayPlayerView({
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState<number>(1);
+  const [highlightShots, setHighlightShots] = useState(true);
+  const [showFuture, setShowFuture] = useState(false);
   const [explosions, setExplosions] = useState<ActiveExplosion[]>([]);
 
   const framePosRef = useRef(0);
@@ -374,6 +390,7 @@ export function ReplayPlayerView({
   useEffect(() => {
     if (!parsed) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement && e.target.type === 'checkbox') return;
       if (e.code === 'Space') {
         e.preventDefault();
         setPlaying((p) => {
@@ -397,6 +414,7 @@ export function ReplayPlayerView({
   }, [parsed, totalFrames, seekTo]);
 
   const currentFrame = activeRound?.frames[frameIdx] ?? null;
+  const shots = currentFrame && activeRound?.shotsByTick.get(currentFrame.state.tick);
   const modeId: GameModeId = payload?.mode_id ?? 'free_for_all';
   const isFFA = modeId === 'free_for_all';
   const isRoundEnd = totalFrames > 0 && frameIdx >= totalFrames - 1 && !playing;
@@ -484,6 +502,9 @@ export function ReplayPlayerView({
                 killFeed={[]}
                 onOpenSetup={onBackHome}
                 isReplay
+                shotOverlay={highlightShots && shots && parsed
+                  ? { shots, future: showFuture, dt: 1 / parsed.fps }
+                  : undefined}
               />
               <div className="absolute top-2.5 left-3 px-2.5 py-1 rounded-md bg-zinc-900/80 text-white font-mono text-xs font-bold flex items-center gap-1.5 pointer-events-none">
                 <span
@@ -584,7 +605,7 @@ export function ReplayPlayerView({
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -638,6 +659,27 @@ export function ReplayPlayerView({
               )}
             </div>
 
+            <div className="flex items-center gap-4 text-xs font-semibold text-zinc-700">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  className="accent-[#ed4718]"
+                  checked={highlightShots}
+                  onChange={(e) => setHighlightShots(e.target.checked)}
+                />
+                高亮致命子弹
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5 has-disabled:cursor-default has-disabled:opacity-40">
+                <input
+                  type="checkbox"
+                  className="accent-[#ed4718]"
+                  disabled={!highlightShots}
+                  checked={highlightShots && showFuture}
+                  onChange={(e) => setShowFuture(e.target.checked)}
+                />
+                显示后续路径
+              </label>
+            </div>
             <div className="flex items-center gap-1 border border-[#d4d4d8] rounded-lg p-0.5 text-xs font-mono">
               {SPEED_OPTIONS.map((opt) => (
                 <button
