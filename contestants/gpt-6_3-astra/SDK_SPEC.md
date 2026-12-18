@@ -28,7 +28,7 @@
 ### 1.2 随机道具系统（1 格道具栏 + 主动按键触发）
 地图定时刷新随机道具（正式赛固定**开启**，当前配置默认**开启**；被毒圈覆盖的地面道具会立即清除并在安全区内重新刷新）。拾取道具后**暂不立即生效**，而是存入坦克的 **1 格道具栏**（全场可见，新拾取会替换已有道具，道具栏内最多保留 `20 s`），在需要时通过 `Action(use_item=True)` 主动触发：
 - **霰弹 `shotgun`**（`weapon`，启用）：触发后持续 `5 s`，期间每次开火消耗 1 发弹药发射 `3` 发扇形散射子弹（总扇角 `24°`）。
-- **激光 `laser`**（`weapon`，启用）：触发后**立即**开始蓄力 `0.21 s`（蓄力期间停驻并显示引导线），随后瞬发折反射穿透光束（射程 `12` 格，最多 `5` 次折反射）。
+- **激光 `laser`**（`weapon`，启用）触发后锁定当前朝向，蓄力 `0.25 s` 后自动发射穿透光束，射程 `12` 格，最多反弹 `5` 次。
 - **保护罩 `shield`**（`buff`，启用）：触发后持续 `5 s`，可抵挡 `1` 次子弹或激光攻击（**不抵挡毒圈伤害**）。
 
 ---
@@ -83,7 +83,7 @@ from game_params import DEFAULT_PARAMS, GameParams
 - `act(obs: Observation) -> Action`：每逻辑帧返回当前帧动作（只读 `obs`，不可修改）。
 
 **`Action` 字段**
-- `move`: `-1`（后退）| `0`（停）| `1`（前进）
+- `move`: `-1`（后退）| `0`（刹车）| `1`（前进）
 - `turn`: `-1`（左转）| `0`（不转）| `1`（右转）
 - `fire`: `bool`（尝试开火）
 - `use_item`: `bool`（主动触发道具栏中的物品）
@@ -91,7 +91,10 @@ from game_params import DEFAULT_PARAMS, GameParams
 
 **`Observation` 主要只读字段**
 - `obs.self_tank`: `id, team_id, x, y, angle, speed, hp, max_hp, ammo, max_ammo, fire_cooldown, alive, invuln, invuln_timer, held_item, active_weapon, buffs`
-- `obs.tanks`: 其他坦克列表（含 `id, team_id, x, y, angle, speed, hp, max_hp, alive, invuln, held_item, active_weapon, buffs`；当 `active_weapon.charge_timer > 0` 时表示对方正在激光蓄力）
+  - `obs.self_tank.is_charging_laser` 表示自身是否正在蓄力。蓄力时，`obs.self_tank.active_weapon.charge_timer` 为剩余秒数。
+- `obs.tanks`: 其他坦克列表（含 `id, team_id, x, y, angle, speed, hp, max_hp, alive, invuln, held_item, active_weapon, buffs`）。
+  - `held_item` 显示对手持有的道具及剩余时间。激光显示至发射、到期、被新道具替换或坦克阵亡。
+  - `active_weapon` 显示对手的霰弹效果及剩余时间。SDK 仅向使用者提供激光蓄力状态。
 - `obs.bullets`: 在飞子弹列表（`id, x, y, vx, vy, bounces_left, age, owner_id`）
 - `obs.powerups`: 地图待拾取道具列表（`id, item_type, slot, x, y`）
 - `obs.walls`: 当前有效墙体线段列表（`x1, y1, x2, y2, wall_type`；`FINAL SHOWDOWN` 内墙溶解后会实时更新）
@@ -111,7 +114,6 @@ from game_params import DEFAULT_PARAMS, GameParams
    - 坦克为半径 `tank_radius`（默认 `14 px`）的圆；墙体为零厚度线段。
    - 每帧先旋转 `angle = (angle + turn * turn_speed * dt) % 2π`，再沿新朝向推进，随后进行 `3` 轮碰撞松弛（支持贴墙滑动）。
    - **坦克间刚体碰撞（不可推动）**：任意两辆存活坦克最小中心距为 `2 * tank_radius`（默认 `28 px`）；碰撞时**仅推离当前移动方，绝不推动其他坦克**（斜向擦碰可沿圆弧滑动绕行）；若被墙体与其他坦克夹在窄缝（`< 2 * tank_radius`）中松弛后仍重叠，引擎会回退本次位移（保留转向）防止穿模或穿墙；已阵亡坦克不产生碰撞体积。
-   - **激光蓄力停驻**：激光蓄力期间（`charge_timer > 0`），坦克**无法移动和转向**。
 3. **枪口出膛判定（`trace_muzzle_spawn`）**
    - 开火时先从坦克圆心沿 `angle` 追踪 `barrel_length`（默认 `20 px`）的连续射线（CCD）：
      - 若炮管路径内直接命中其他存活坦克（半径 `tank_radius + bullet_radius` 且无墙遮挡），**当帧即时结算伤害**（不生成飞行子弹）；
@@ -122,8 +124,10 @@ from game_params import DEFAULT_PARAMS, GameParams
    - 撞墙做镜面反射（含 T 字路口平墙遮挡过滤与法线去重，反射点沿法线微移 `1e-4 px`）；`bounces_left == 0` 再次撞墙或 `age >= bullet_lifetime` 时子弹销毁。
    - **自伤条件（`can_bullet_hit_target`）**：仅当 `self_damage_enabled = True` 时生效；满足 `累计反弹次数 > 0` 或 `飞行时间 age >= 0.15 s` 后即可命中发射者。
 5. **激光判定（`trace_laser_beam`）**
-   - 蓄力结束后瞬发零宽度折反射射线，**有效命中半径为 `tank_radius`**（不含 `bullet_radius`），要求命中点到圆心无墙遮挡。
-   - **穿透与自伤（`can_laser_hit_target`）**：可沿路径穿透命中多个目标（单发对同一目标最多结算 1 次伤害）；**第 0 段（未反弹段）永不自伤**，反弹段（`segment_index > 0`）在开启自伤时会伤及自身。
+   - 从激活帧到发射帧，坦克朝向固定，只响应 `move` 指令。前进、刹车和后退遵循惯性与碰撞规则。途中可拾取道具，阵亡会中断蓄力。从发射后的下一帧起可转向和使用道具，普通射击受冷却时间限制。
+   - 第 `N` 帧激活时，光束在第 `N + 15` 帧移动后发射。预测发射位置时，从激活帧起共模拟 `16` 次移动。用 `GameParams.from_round_config(config).laser_charge_ticks` 读取蓄力帧数。
+   - 光束从坦克中心沿炮口方向射出，遇墙发生镜面反射。光束宽度为零，命中半径为 `tank_radius`，命中点与目标中心之间须无遮挡。
+   - 一束激光可穿透多个目标，每个目标最多受到一次伤害。开启自伤时，反弹后的光束可命中发射者（`can_laser_hit_target`，`segment_index > 0`）。
 6. **伤害、无敌、护盾与道具拾取**
    - 结算优先级：① 复活无敌（`invuln_timer > 0` 免疫子弹/激光，开火立即解除，**不防毒圈**）→ ② 护盾（`shield` 拦截子弹/激光并消耗 1 层，**不防毒圈**）→ ③ 扣减 HP，归 0 阵亡并清空武器与增益。
    - 道具拾取（`is_within_pickup_radius`）：存活坦克圆心与道具中心欧氏距离 `<= pickup_radius`（默认 `24 px`）即拾取。
@@ -140,7 +144,7 @@ from game_params import DEFAULT_PARAMS, GameParams
 | `resolve_circle_walls(x, y, prev_x, prev_y, radius, walls, arena_width, arena_height, passes=3, obstacles=())` | 底层圆-墙体与圆-静态障碍坦克碰撞松弛求解（含夹角防穿模） |
 | `trace_muzzle_spawn(tank_x, tank_y, angle, barrel_length, bullet_speed, max_bounces, walls, targets=(), bullet_radius=4.0, max_substeps=8)` | 精确模拟开火时的枪口出膛 CCD、贴墙反弹与近身瞬发命中 |
 | `step_bullet_ccd(x, y, vx, vy, bounces_left, walls, dt, targets=(), bullet_radius=4.0, max_substeps=8, target_filter=None)` | 精确模拟子弹在 `dt` 内的连续碰撞、多段反射与命中检测 |
-| `trace_laser_beam(origin_x, origin_y, angle, walls, targets=(), max_length=1200.0, max_bounces=5)` | 精确模拟激光折反射路径与穿透命中列表 |
+| `trace_laser_beam(origin_x, origin_y, angle, walls, targets=(), max_length=1200.0, max_bounces=5)` | 计算激光反弹路径与穿透命中列表 |
 | `can_bullet_hit_target(target_id, owner_id, bounces_made, age, self_damage_enabled, self_damage_grace)` | 精确判断子弹是否满足命中/自伤条件 |
 | `can_laser_hit_target(target_id, shooter_id, segment_index, self_damage_enabled)` | 精确判断激光段是否满足命中/自伤条件 |
 | `is_within_pickup_radius(tank_x, tank_y, pickup_x, pickup_y, pickup_radius)` | 精确判断道具拾取距离 |
@@ -192,7 +196,7 @@ Tank Arena 正式比赛的规则参数**全部固定**，仅**参战选手数量
 - **道具刷新与道具栏**：首次刷新 `5 s`，刷新间隔 `10 s`，场上上限 `3` 个，刷新点距存活坦克最小 `1.5` 格，1 格道具栏最长保留 `20 s`。
   - `shotgun`：触发后持续 `5 s`，单发扇形 `3` 发，总扇角 `24°`。
   - `shield`：触发后持续 `5 s`，抵挡 `1` 次。
-  - `laser`：触发后立刻蓄力 `0.21 s` 发射，射程 `12` 格，最多 `5` 次折反射。
+  - `laser` 蓄力 `0.25 s`（`15` 帧），射程 `12` 格，最多反弹 `5` 次。
 - **大乱斗缩圈与 FINAL SHOWDOWN**：最后 `60 s` 缩圈，安全区波次比例 `70%, 40%, 20%, 10%`，预警 `8 s`，毒伤间隔 `0.5 s` / 每次 `1` HP；剩余 `12 s` 时内墙提前闪烁 `2 s` 预警，最后 `10 s` 溶解内墙并沿安全区外边界生成实心围墙，同时进入 `FINAL SHOWDOWN` 狂暴（弹速 `×1.5`、装填间隔 `×0.5`，不增加额外时长）。
 - **个人竞技复活**：复活延迟 `2 s`，复活无敌 `1.5 s`。
 

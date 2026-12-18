@@ -38,8 +38,12 @@ class NoviceBot(BaseBot):
 
     def act(self, obs: Observation) -> Action:
         me = obs.self_tank
-        if not me.alive or is_charging_laser(obs):
+        if not me.alive:
             return Action()
+        if is_charging_laser(obs):
+            # 新手沿原方向行驶，近距离接敌时刹车，保留基础难度。
+            near = any(math.hypot(e.x - me.x, e.y - me.y) < 150 for e in get_enemies(obs))
+            return Action(move=0 if near else 1)
 
         self.nav.sync(obs)
         cs = self.nav.cell_size
@@ -93,16 +97,20 @@ class NoviceBot(BaseBot):
 
         use_item = should_activate_held_item(obs, self.nav, self.params, enemies)
 
-        # 3. Direct line-of-sight aiming (no lead, mild jitter, conservative cadence)
+        # 直射时加入小幅瞄准误差，激光按目标当前速度提前瞄准。
         los = self.nav.has_los(me.x, me.y, target.x, target.y)
         if los and not target.invuln and enemy_dist < cs * 5.0:
-            desired = math.atan2(target.y - me.y, target.x - me.x) + self._aim_jitter
+            lead = target.speed * self.params.laser_charge_duration if has_laser_ready(obs) else 0
+            dx = target.x - me.x + lead * math.cos(target.angle)
+            dy = target.y - me.y + lead * math.sin(target.angle)
+            desired = math.atan2(dy, dx) + self._aim_jitter
             diff = wrap_angle(desired - me.angle)
             turn = 1 if diff > 0.10 else (-1 if diff < -0.10 else 0)
 
             fire = False
             if abs(diff) < 0.18 and tick >= self._next_shot_tick:
                 if has_laser_ready(obs):
+                    turn = 0
                     use_item = True
                     self._next_shot_tick = tick + self._rng.randint(24, 42)
                 elif can_fire_now(obs):

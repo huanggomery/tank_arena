@@ -117,8 +117,7 @@ def has_laser_ready(obs: Observation) -> bool:
 
 
 def is_charging_laser(obs: Observation) -> bool:
-    aw = obs.self_tank.active_weapon
-    return aw is not None and aw.id == "laser" and aw.charge_timer > 0.0
+    return obs.self_tank.is_charging_laser
 
 
 def has_shotgun(obs: Observation) -> bool:
@@ -717,7 +716,17 @@ def solve_best_laser_shot(
     """Find best safe laser angle (direct, 1-bounce mirror, or multi-bounce sweep)."""
     me = obs.self_tank
     cwalls = nav.compiled_walls
-    valid_enemies = [e for e in enemies if not e.invuln]
+    # 激光蓄力后才结算，直线外推会穿墙时保留当前落点作为保守估计。
+    duration = params.laser_charge_duration
+    valid_enemies = []
+    for e in enemies:
+        if e.invuln:
+            continue
+        x = e.x + math.cos(e.angle) * e.speed * duration
+        y = e.y + math.sin(e.angle) * e.speed * duration
+        if not segment_hits_any_wall(e.x, e.y, x, y, cwalls):
+            e = e.model_copy(update={"x": x, "y": y})
+        valid_enemies.append(e)
     if not valid_enemies:
         return None
 

@@ -19,7 +19,7 @@ double grace(Body pos, int k, uint64_t key) {
         if (a.index != nearId && a.index != focus)
             continue;
         const auto &e = ts[a.index];
-        if (e.charge > 0 || tick + k <= mem[e.id].shot + 12)
+        if (tick + k <= mem[e.id].shot + 12)
             continue;
         P origin = e.z.p;
         // 只用当前可见运动推测位置。转向范围从观测到的角度开始计算。

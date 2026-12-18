@@ -312,7 +312,6 @@ class LaserPowerUp(BasePowerUp):
     ) -> None:
         if tank.invuln_timer > 0.0:
             tank.invuln_timer = 0.0
-        tank.speed = 0.0
 
         charge_dur = cfg.laser.charge_duration
         weapon = ActiveWeaponState(
@@ -328,14 +327,6 @@ class LaserPowerUp(BasePowerUp):
         if charge_dur <= 0.0:
             self._fire_laser_beam(world, tank, cfg, engine)
             return
-
-        weapon.aim_points = self._trace_guide_points(world, tank, cfg)
-        engine.emit_event(
-            "laser_charging",
-            shooter_id=tank.id,
-            duration=charge_dur,
-            points=weapon.aim_points,
-        )
 
     def on_fire(
         self,
@@ -369,10 +360,25 @@ class LaserPowerUp(BasePowerUp):
             return
 
         if weapon.charge_timer > 0.0:
+            # 霰弹在每帧移动后计时，背包则在激活前已经扣过首帧。
+            if weapon.public_weapon:
+                weapon.public_weapon.remaining_time -= dt
+                if weapon.public_weapon.remaining_time <= 0.0:
+                    weapon.public_weapon = None
             if weapon.charge_just_started:
                 weapon.charge_just_started = False
                 weapon.aim_points = self._trace_guide_points(world, tank, cfg)
+                engine.emit_event(
+                    "laser_charging",
+                    shooter_id=tank.id,
+                    duration=weapon.charge_duration,
+                    points=weapon.aim_points,
+                )
                 return
+            if weapon.public_item:
+                weapon.public_item.remaining_time -= dt
+                if weapon.public_item.remaining_time <= 1e-9:
+                    weapon.public_item = None
             weapon.charge_timer -= dt
             weapon.remaining_time = max(0.0, weapon.charge_timer)
             if weapon.charge_timer <= 1e-9:

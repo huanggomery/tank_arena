@@ -261,7 +261,7 @@ def create_app(
         try:
             while True:
                 msg = await websocket.receive_json()
-                if not isinstance(msg, dict):
+                if websocket.query_params.get("spectator") == "1" or not isinstance(msg, dict):
                     continue
                 msg_type = msg.get("type")
                 if msg_type == "input":

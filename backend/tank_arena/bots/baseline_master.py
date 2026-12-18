@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from tank_arena.sdk import Action, BaseBot, Observation, PowerUpView, TankView
+from tank_arena.sdk.physics import CircleTarget, step_tank_kinematics_inertial, trace_laser_beam
 
 from ._combat import (
     EnemyTracker,
@@ -22,7 +23,7 @@ from ._combat import (
     solve_best_bullet_shot,
     solve_best_laser_shot,
 )
-from ._evade import ThreatPredictor, evaluate_evasion_actions
+from ._evade import ThreatField, ThreatPredictor, evaluate_evasion_actions
 from ._nav import Cell, MazeNav, best_topology_cells, steer_to_point
 from ._params import BotParams, wrap_angle
 
@@ -88,9 +89,6 @@ class MasterBot(BaseBot):
             score = d + ehp * (0.75 if self.params.tank_max_hp > 1 else 0.55)
             if e.invuln:
                 score += 4.5
-            # Immobile charging enemy laser is a prime target
-            if e.active_weapon is not None and e.active_weapon.charge_timer > 0.0:
-                score -= 1.3
             if is_ffa and self.nav.cell_of(e.x, e.y) in danger:
                 score += 2.8
             if ehp == 1 and d < 3.5:
@@ -121,9 +119,43 @@ class MasterBot(BaseBot):
             tol = max(tol, 0.16)
         return abs(wrap_angle(shot.angle - me.angle)) <= tol
 
+    def _laser_move(self, obs: Observation, threat: ThreatField, remaining: float) -> int | None:
+        """在锁定朝向下比较发射落点，规避入射子弹与贴墙滑动造成的自伤。"""
+        me, p = obs.self_tank, self.params
+        walls = self.nav.compiled_walls
+        obstacles = [CircleTarget(t.id, t.x, t.y, p.tank_radius) for t in obs.tanks if t.alive]
+        steps = max(0, math.ceil((remaining - 5e-5) / p.dt))
+        if remaining > 0 and not me.is_charging_laser:
+            steps += 1
+        best, choice = float("inf"), None
+        for move in (0, 1, -1):
+            x, y, speed = me.x, me.y, me.speed
+            for _ in range(min(steps, 60)):
+                x, y, _, speed = step_tank_kinematics_inertial(
+                    x, y, me.angle, speed, move, 0, walls,
+                    self.nav.cols * p.cell_size, self.nav.rows * p.cell_size, p.dt,
+                    p.tank_radius, p.forward_speed, p.backward_speed, p.acceleration,
+                    p.deceleration, p.turn_speed, p.wall_slide_iterations, obstacles,
+                )
+            if self.nav.cell_of(x, y) in obs.hazard_cells:
+                continue
+            ray = trace_laser_beam(
+                x, y, me.angle, walls, [CircleTarget(me.id, x, y, p.tank_radius + 2)],
+                p.laser_max_length_cells * p.cell_size, p.laser_max_bounces,
+            )
+            if p.self_damage_enabled and any(h.segment_index > 0 for h in ray.hits):
+                continue
+            # 尽量保持原光路，危险时优先换挡避弹。
+            error = abs((x - me.x) * math.sin(me.angle) - (y - me.y) * math.cos(me.angle))
+            safe = self.predictor.is_stationary_safe(x, y, remaining + p.dt, threat, walls, p)
+            score = error + (0 if safe else 100) - (1 if speed * me.speed > 0 else 0)
+            if score < best:
+                best, choice = score, move
+        return choice if me.is_charging_laser or best < 10 else None
+
     def act(self, obs: Observation) -> Action:
         me = obs.self_tank
-        if not me.alive or is_charging_laser(obs):
+        if not me.alive:
             return Action()
 
         t0 = time.perf_counter()
@@ -150,7 +182,7 @@ class MasterBot(BaseBot):
             self._strafe_sign = -self._strafe_sign
             self._strafe_switch_tick = tick + 28
 
-        # 1. Long-horizon threat prediction (cached multi-bounce bullets + charging lasers)
+        # 用弹道缓存和对手公开道具估计中期风险。
         threat = self.predictor.build_threat_field(
             obs,
             self.nav,
@@ -158,6 +190,10 @@ class MasterBot(BaseBot):
             horizon=1.85,
             max_bullet_dist=cs * 7.5,
         )
+
+        if is_charging_laser(obs):
+            move = self._laser_move(obs, threat, me.active_weapon.charge_timer)
+            return Action(move=move or 0)
 
         enemies = get_enemies(obs)
         non_invuln = [e for e in enemies if not e.invuln]
@@ -172,16 +208,6 @@ class MasterBot(BaseBot):
 
         if has_ordinance and non_invuln:
             if laser_ready:
-                local_w = self.nav.compiled_walls
-                safe_charge = (my_cell not in hazard) and self.predictor.is_stationary_safe(
-                    me.x,
-                    me.y,
-                    self.params.laser_charge_duration + 0.06,
-                    threat,
-                    local_w,
-                    self.params,
-                    margin=7.0,
-                )
                 shot = solve_best_laser_shot(
                     obs,
                     self.nav,
@@ -193,10 +219,12 @@ class MasterBot(BaseBot):
                 )
                 if (
                     shot is not None
-                    and safe_charge
+                    and my_cell not in hazard
                     and abs(wrap_angle(shot.angle - me.angle)) < 0.06
                 ):
-                    return Action(move=0, turn=0, fire=False, use_item=True)
+                    move = self._laser_move(obs, threat, self.params.laser_charge_duration)
+                    if move is not None:
+                        return Action(move=move, use_item=True)
             else:
                 # Zero-latency snap shot on current heading (direct OR up to 2 bounces!)
                 snap = (
@@ -237,7 +265,8 @@ class MasterBot(BaseBot):
             self.nav,
             self.params,
             enemies,
-            under_threat=(threat.immediate_danger or bool(threat.laser_threats)),
+            # 持有激光只代表潜在威胁，进入危险光路再消耗护盾。
+            under_threat=threat.immediate_danger,
             has_shot_opportunity=want_fire,
         )
 

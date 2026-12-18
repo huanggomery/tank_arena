@@ -68,11 +68,17 @@ struct Round {
         }
     }
 
-    static PyObject *create(PyObject *, PyObject *) {
+    static PyObject *create(PyObject *, PyObject *args) {
+        int ticks = 15;
+        if (!PyArg_ParseTuple(args, "|i", &ticks))
+            return nullptr;
+        if (ticks < 0)
+            return PyErr_Format(PyExc_ValueError, "激光蓄力帧数必须非负");
         static PyMethodDef method = {"act", act, METH_O, nullptr};
         World *world;
         try {
             world = new World;
+            world->chargeTicks = std::min(ticks, 54);
         } catch (...) {
             return PyErr_NoMemory();
         }
@@ -88,8 +94,8 @@ struct Round {
 };
 
 static PyMethodDef methods[] = {
-    {"nova", Round<nova::World>::create, METH_NOARGS, nullptr},
-    {"zenith", Round<zenith::World>::create, METH_NOARGS, nullptr},
+    {"nova", Round<nova::World>::create, METH_VARARGS, nullptr},
+    {"zenith", Round<zenith::World>::create, METH_VARARGS, nullptr},
     {nullptr, nullptr, 0, nullptr}
 };
 static PyModuleDef module = {PyModuleDef_HEAD_INIT, "_ffa", nullptr, -1, methods};

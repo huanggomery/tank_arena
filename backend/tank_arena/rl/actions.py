@@ -174,14 +174,14 @@ def resolve_action_adapter(spec: ActionAdapter | ActionAdapterName) -> ActionAda
 def compute_action_availability(obs: Observation) -> dict[str, bool]:
     """Objective per-tick availability flags derived directly from physics rules."""
     st = obs.self_tank
-    is_charging = st.active_weapon is not None and st.active_weapon.charge_timer > 0.0
-    can_move = st.alive and not is_charging
+    is_charging = st.is_charging_laser
     can_fire = st.alive and not is_charging and st.ammo > 0 and st.fire_cooldown <= 0.0
     can_use_item = st.alive and not is_charging and st.held_item is not None
     return {
         "alive": st.alive,
         "is_charging": is_charging,
-        "can_move": can_move,
+        "can_move": st.alive,
+        "can_turn": st.alive and not is_charging,
         "can_fire": can_fire,
         "can_use_item": can_use_item,
     }

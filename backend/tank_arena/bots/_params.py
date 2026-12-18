@@ -79,7 +79,7 @@ class BotParams:
     shield_max_hits: int = 1
     laser_max_length_cells: float = 12.0
     laser_max_bounces: int = 5
-    laser_charge_duration: float = 0.15
+    laser_charge_duration: float = 0.25
 
     # Mode
     mode_id: str = "free_for_all"

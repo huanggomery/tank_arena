@@ -30,7 +30,7 @@ struct Projection {
     bool ready = false;
 };
 Projection guess[8];
-// 只在常规阶段对仍可移动的近邻启用预测。蓄力期间的位置服从游戏规则。
+// 常规阶段对近邻预测位移，持有激光的对手也可以持续移动。
 void inferMotion(const Tank &t) {
     const auto &f = mem[t.id];
     const auto &g = mem[me.id];

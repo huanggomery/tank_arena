@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 
@@ -69,7 +70,7 @@ class GameParams:
     laser_max_length_cells: float = 12.0
     laser_max_bounces: int = 5
     laser_flash_duration: float = 0.25
-    laser_charge_duration: float = 0.21
+    laser_charge_duration: float = 0.25
 
     # --- Mode: Free-For-All ---
     default_mode_id: str = 'free_for_all'
@@ -92,6 +93,11 @@ class GameParams:
     dm_duration_sec: float = 180.0
     dm_respawn_delay: float = 2.0
     dm_respawn_invuln: float = 1.5
+
+    @property
+    def laser_charge_ticks(self) -> int:
+        """激活到发射相隔的逻辑帧数。激活帧先移动，下一帧开始计时。"""
+        return math.ceil(max(0.0, self.laser_charge_duration - 1e-9) / self.dt)
 
     @property
     def bullet_hit_radius(self) -> float:

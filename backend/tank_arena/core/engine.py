@@ -19,6 +19,7 @@ from tank_arena.core.geometry import (
 )
 from tank_arena.core.maze import Cell, MazeData, bfs_distances, generate_maze_from_config
 from tank_arena.core.types import (
+    ActiveWeaponState,
     BulletState,
     GameEvent,
     HeldItemState,
@@ -63,6 +64,29 @@ class _LaserFlash:
     points: list[list[float]]
     remaining_time: float
     duration: float
+
+
+def player_events(events: list[dict[str, Any]], viewer: str) -> list[dict[str, Any]]:
+    """训练事件与 SDK 观测保持一致，前端和回放使用完整事件。"""
+    visible = []
+    for event in events:
+        kind = event["type"]
+        if kind == "laser_charging" and event["shooter_id"] != viewer:
+            continue
+        if event.get("tank_id") != viewer:
+            item = event.get("item_type")
+            if kind == "powerup_activated" and item == "laser":
+                continue
+            # 真实背包与公开图标可能不同。对手从公开状态读取替换和到期，
+            # 避免用拾取时的空槽或缺失的到期事件反推出激活时刻。
+            if kind == "powerup_picked":
+                event = {k: v for k, v in event.items() if k != "replaced_item_type"}
+            if (kind == "held_item_expired" and item == "laser") or (
+                kind == "powerup_expired" and item == "shotgun"
+            ):
+                continue
+        visible.append(event)
+    return visible
 
 
 class SimulationEngine:
@@ -419,10 +443,16 @@ class SimulationEngine:
             return
 
         held = tank.held_item
+        previous = tank.active_weapon
         tank.held_item = None
         pu = PowerUpRegistry.get(held.id)
         if pu is not None:
             pu.on_activate(self.world, tank, self.config.powerups, self)
+            weapon = tank.active_weapon
+            if held.id == "laser" and weapon and weapon.charge_timer > 0:
+                weapon.public_item = held
+                if previous and previous.id == "shotgun":
+                    weapon.public_weapon = previous
             self.emit_event(
                 "powerup_activated",
                 tank_id=tank.id,
@@ -737,47 +767,44 @@ class SimulationEngine:
 
             act = action_map.get(tank.id, Action())
 
-            # Activate held item before movement so laser activation locks movement on the same tick
+            # 激活帧即锁定朝向。发射帧也先按惯性和碰撞规则移动，再从实际落点结算。
             if act.use_item:
                 self._handle_use_item(tank)
 
             is_charging = (
                 tank.active_weapon is not None and tank.active_weapon.charge_timer > 0.0
             )
-            if not is_charging:
-                other_tank_obstacles = [
-                    CircleTarget(
-                        target_id=other.id,
-                        x=other.x,
-                        y=other.y,
-                        radius=phys.tank_radius,
-                    )
-                    for other in self.world.tanks.values()
-                    if other.alive and other.id != tank.id
-                ]
-                nx, ny, nangle, nspeed = step_tank_kinematics_inertial(
-                    x=tank.x,
-                    y=tank.y,
-                    angle=tank.angle,
-                    current_speed=tank.speed,
-                    move=act.move,
-                    turn=act.turn,
-                    walls=self.get_compiled_walls(),
-                    arena_width=arena_w,
-                    arena_height=arena_h,
-                    dt=dt,
-                    tank_radius=phys.tank_radius,
-                    forward_speed=phys.forward_speed,
-                    backward_speed=phys.backward_speed,
-                    acceleration=phys.acceleration,
-                    deceleration=phys.deceleration,
-                    turn_speed=phys.turn_speed,
-                    relaxation_passes=phys.wall_slide_iterations,
-                    obstacles=other_tank_obstacles,
+            other_tank_obstacles = [
+                CircleTarget(
+                    target_id=other.id,
+                    x=other.x,
+                    y=other.y,
+                    radius=phys.tank_radius,
                 )
-                tank.x, tank.y, tank.angle, tank.speed = nx, ny, nangle, nspeed
-            else:
-                tank.speed = 0.0
+                for other in self.world.tanks.values()
+                if other.alive and other.id != tank.id
+            ]
+            nx, ny, nangle, nspeed = step_tank_kinematics_inertial(
+                x=tank.x,
+                y=tank.y,
+                angle=tank.angle,
+                current_speed=tank.speed,
+                move=act.move,
+                turn=0 if is_charging else act.turn,
+                walls=self.get_compiled_walls(),
+                arena_width=arena_w,
+                arena_height=arena_h,
+                dt=dt,
+                tank_radius=phys.tank_radius,
+                forward_speed=phys.forward_speed,
+                backward_speed=phys.backward_speed,
+                acceleration=phys.acceleration,
+                deceleration=phys.deceleration,
+                turn_speed=phys.turn_speed,
+                relaxation_passes=phys.wall_slide_iterations,
+                obstacles=other_tank_obstacles,
+            )
+            tank.x, tank.y, tank.angle, tank.speed = nx, ny, nangle, nspeed
 
             if act.fire and not is_charging:
                 self._handle_fire(tank)
@@ -867,6 +894,15 @@ class SimulationEngine:
             id(self.world.walls),
         )
 
+    @staticmethod
+    def public_loadout(tank: TankState) -> tuple[HeldItemState | None, ActiveWeaponState | None]:
+        """参赛脚本观察对手时使用公开道具状态，射手本人、前端与回放使用真实状态。"""
+        weapon = tank.active_weapon
+        if weapon and weapon.id == "laser" and weapon.charge_timer > 0:
+            # 移动中拾取的道具会公开替换旧图标，真实道具只能在蓄力结束后再使用。
+            return tank.held_item or weapon.public_item, weapon.public_weapon
+        return tank.held_item, weapon
+
     def get_observation(self, tank_id: str, *, include_walls: bool = True) -> Observation:
         tank = self.world.tanks[tank_id]
         self_weapon = (
@@ -917,6 +953,7 @@ class SimulationEngine:
         for t in self.world.tanks.values():
             if t.id == tank_id:
                 continue
+            item, weapon = self.public_loadout(t)
             other_tanks.append(
                 TankView.model_construct(
                     id=t.id,
@@ -931,22 +968,22 @@ class SimulationEngine:
                     invuln=t.invuln_timer > 0.0,
                     held_item=(
                         HeldItemView.model_construct(
-                            id=t.held_item.id,
-                            remaining_time=round(t.held_item.remaining_time, 4),
-                            max_duration=round(t.held_item.max_duration, 4),
+                            id=item.id,
+                            remaining_time=round(item.remaining_time, 4),
+                            max_duration=round(item.max_duration, 4),
                         )
-                        if t.held_item is not None
+                        if item is not None
                         else None
                     ),
                     active_weapon=(
                         ActiveWeaponView.model_construct(
-                            id=t.active_weapon.id,
-                            remaining_time=round(t.active_weapon.remaining_time, 4),
-                            charges=t.active_weapon.charges,
-                            charge_timer=round(t.active_weapon.charge_timer, 4),
-                            charge_duration=round(t.active_weapon.charge_duration, 4),
+                            id=weapon.id,
+                            remaining_time=round(weapon.remaining_time, 4),
+                            charges=weapon.charges,
+                            charge_timer=round(weapon.charge_timer, 4),
+                            charge_duration=round(weapon.charge_duration, 4),
                         )
-                        if t.active_weapon is not None
+                        if weapon is not None
                         else None
                     ),
                     buffs=[
@@ -1037,6 +1074,35 @@ class SimulationEngine:
             for col in self.mode.scoreboard_schema()
         ]
 
+    @staticmethod
+    def loadout_snapshot(
+        item: HeldItemState | None, weapon: ActiveWeaponState | None,
+    ) -> dict[str, Any]:
+        return {
+            "held_item": (
+                {
+                    "id": item.id,
+                    "remaining_time": round(item.remaining_time, 3),
+                    "max_duration": round(item.max_duration, 3),
+                }
+                if item is not None
+                else None
+            ),
+            "active_weapon": (
+                {
+                    "id": weapon.id,
+                    "remaining_time": round(weapon.remaining_time, 3),
+                    "charges": weapon.charges,
+                    "burst_remaining": weapon.burst_remaining,
+                    "charge_timer": round(weapon.charge_timer, 3),
+                    "charge_duration": round(weapon.charge_duration, 3),
+                    "aim_points": weapon.aim_points,
+                }
+                if weapon is not None
+                else None
+            ),
+        }
+
     def build_state_snapshot(
         self,
         standings: list[dict[str, Any]],
@@ -1080,28 +1146,7 @@ class SimulationEngine:
                     "invuln_timer": round(t.invuln_timer, 3),
                     "respawn_timer": round(t.respawn_timer, 3),
                     "hit_flash_timer": round(t.hit_flash_timer, 3),
-                    "held_item": (
-                        {
-                            "id": t.held_item.id,
-                            "remaining_time": round(t.held_item.remaining_time, 3),
-                            "max_duration": round(t.held_item.max_duration, 3),
-                        }
-                        if t.held_item is not None
-                        else None
-                    ),
-                    "active_weapon": (
-                        {
-                            "id": t.active_weapon.id,
-                            "remaining_time": round(t.active_weapon.remaining_time, 3),
-                            "charges": t.active_weapon.charges,
-                            "burst_remaining": t.active_weapon.burst_remaining,
-                            "charge_timer": round(t.active_weapon.charge_timer, 3),
-                            "charge_duration": round(t.active_weapon.charge_duration, 3),
-                            "aim_points": t.active_weapon.aim_points,
-                        }
-                        if t.active_weapon is not None
-                        else None
-                    ),
+                    **self.loadout_snapshot(t.held_item, t.active_weapon),
                     "buffs": [
                         {
                             "id": b.id,

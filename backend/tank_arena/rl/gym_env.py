@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -8,7 +9,7 @@ import gymnasium as gym
 from gymnasium import spaces
 
 from tank_arena.core.config import MatchConfig
-from tank_arena.core.engine import SimulationEngine
+from tank_arena.core.engine import SimulationEngine, player_events
 from tank_arena.sdk.models import Action, Observation
 
 from ._common import build_agent_info, build_rl_match_config, is_ffa_time_draw, render_world_ansi
@@ -291,14 +292,15 @@ class TankArenaGymEnv(gym.Env[Any, Any]):
 
         step_raw_obs = self._engine.get_observation(self.ego_agent_id)
 
+        visible_events = player_events(accumulated_events, self.ego_agent_id)
         if self._reward_fn is not None:
             ctx = RewardContext(
                 agent_id=self.ego_agent_id,
                 prev_obs=prev_raw_obs,
                 action=ego_action,
                 next_obs=step_raw_obs,
-                events=tuple(accumulated_events),
-                step_result=last_result,
+                events=tuple(visible_events),
+                step_result=replace(last_result, events=player_events(last_result.events, self.ego_agent_id)),
                 terminated=terminated,
                 truncated=truncated,
                 ticks_elapsed=ticks_elapsed,
@@ -314,7 +316,7 @@ class TankArenaGymEnv(gym.Env[Any, Any]):
             world,
             self.ego_agent_id,
             step_raw_obs,
-            events=accumulated_events,
+            events=visible_events,
             step_result=last_result,
             include_raw_obs=self.include_raw_obs_in_info,
             include_standings=round_over or terminated or truncated,

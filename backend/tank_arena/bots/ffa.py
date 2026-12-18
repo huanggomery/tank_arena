@@ -1,8 +1,11 @@
 """星弧和天顶共用 SDK 观测格式，各自维护独立的小局状态。"""
 
+from math import ceil
 from typing import Any, Callable
 
 from tank_arena.sdk import Action, BaseBot, Observation
+
+from ._params import BotParams
 
 _ITEM = {"shield": 1, "laser": 2, "shotgun": 3}
 
@@ -19,7 +22,9 @@ class _FreeForAllBot(BaseBot):
         from . import _ffa
 
         # 切换小局时整体替换状态，地形缓存和对手编号随原来的决策器一起释放。
-        self._round = _Round(getattr(_ffa, self._solver)(), self._min_fan_time)
+        params = BotParams.from_round_config(config)
+        ticks = ceil(params.laser_charge_duration / params.dt - 1e-9)
+        self._round = _Round(getattr(_ffa, self._solver)(ticks), self._min_fan_time)
 
     def act(self, obs: Observation) -> Action:
         return self._round.act(obs)
@@ -49,7 +54,7 @@ class _Round:
 
     def act(self, obs: Observation) -> Action:
         me = obs.self_tank
-        if not me.alive or (me.active_weapon and me.active_weapon.charge_timer > 0):
+        if not me.alive:
             return Action()
         tanks = [me] + [other for other in obs.tanks if other.alive]
         if len(tanks) == 1:

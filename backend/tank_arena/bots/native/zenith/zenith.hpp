@@ -299,8 +299,7 @@ struct World {
             double d = v.len();
             if (d < nd)
                 nearId = i, nd = d;
-            double sc = d + (!clear(p, e.z.p) ? 490 : 0) + 65 * (e.shield > 0) - 24 * (lastId == e.id) -
-                        35 * (e.charge > 0) - min(25., max(0., e.pts - me.pts) * 4);
+            double sc = d + (!clear(p, e.z.p) ? 490 : 0) + 65 * (e.shield > 0) - 24 * (lastId == e.id) - min(25., max(0., e.pts - me.pts) * 4);
             if (sc < best)
                 best = sc, focus = i;
         }
@@ -492,13 +491,8 @@ struct World {
             auto e = ts[i];
             P q = e.z.p, v = p - q;
             double d = v.len();
-            if (e.charge > 0 || e.item == 2) {
-                auto tr = ray(q, unit(e.z.a), 1200, 5);
-                int k = e.charge > 0 ? max(1, int(ceil(e.charge * 60 - 1e-7))) : 14;
-                for (int j = 0; j < tr.n; j++)
-                    put(k, tr.s[j].a, tr.s[j].b, 14, 1, e.charge > 0 ? 0 : 2);
-            }
-            if (d > 300 || e.charge > 0 || abs(wrap(v.ang() - e.z.a)) > .35 || !clear(q, p))
+            anticipateLaser(e);
+            if (d > 300 || abs(wrap(v.ang() - e.z.a)) > .35 || !clear(q, p))
                 continue;
             // 对手的动作尚未公布。仅把短期可能出现的来弹记成软代价。
             int wait = max(0, mem[e.id].shot + 12 - tick);
@@ -512,61 +506,7 @@ struct World {
             }
         }
     }
-    // 覆盖不同转向、加减速下的未来位置。只有在蓄力期间仍有安全余量才锁定。
-    int laserAim() {
-        if (me.item != 2 || evac)
-            return 99;
-        P p = me.z.p;
-        if (!guarded) {
-            for (int k = 1; k <= 19; k++)
-                for (auto &b : danger[k])
-                    if (b.kind != 2 && dist2(p, b.x, b.y) < pow(b.r + 3, 2))
-                        return 99;
-            if (duel && range < 143 && face < .85 && ts[focus].charge == 0)
-                return 99;
-        }
-        int K = duel ? 13 : 36;
-        array<array<array<P, 9>, 20>, 8> paths;
-        for (size_t i = 1; i < ts.size(); ++i) {
-            int a = 0;
-            for (int m = -1; m <= 1; m++)
-                for (int t = -1; t <= 1; t++) {
-                    auto z = ts[i].z;
-                    for (int k = 1; k <= 19; k++) {
-                        if (k > ceil(ts[i].charge * 60))
-                            z = step(z, m, t);
-                        if (k >= 14)
-                            paths[i][k][a] = z.p;
-                    }
-                    ++a;
-                }
-        }
-        double best = 1e9;
-        int opt = 99;
-        for (int i = -K; i <= K; i++) {
-            auto r = ray(p, unit(me.z.a + da * i), 1200, 5);
-            if (r.gap(p, 1) < 19)
-                continue;
-            for (size_t j = 1; j < ts.size(); j++) {
-                int k = 14 + min(5, abs(i));
-                auto &e = ts[j];
-                if (e.shield > k * dt || r.gap(e.z.p) > k * 2.5 + 23)
-                    continue;
-                double worst = 0, avg = 0;
-                for (P x : paths[j][k]) {
-                    double d = r.gap(x);
-                    worst = max(worst, d);
-                    avg += d / 9;
-                }
-                if (worst > (me.ttl < 1.25 ? 19 : i ? 17 : 13.4))
-                    continue;
-                double score = worst + .17 * avg + abs(i) * .56;
-                if (score < best)
-                    best = score, opt = i;
-            }
-        }
-        return opt;
-    }
+#include "../laser.hpp"
     // 对每个可能的转向检查实际移动后的发射位置。比较对方几种可能的位置。
     // 近处看起来可得分的选择，落空后可能在回程堵住自己。
     // 先向两边探路，至少保留一条避开当前轨迹和自身回程的路线。
@@ -641,14 +581,14 @@ struct World {
                               : test == 1 ? P{}
                               : test == 2 ? vel * .55
                                           : unit(e.z.a + omega * min(12., time * 22)) * e.z.v;
-                        double t = max(0., time - e.charge);
+                        double t = max(0., time);
                         P f = q + v * min(.59, t);
                         f.x = clamp(f.x, 14., W * 100. - 14);
                         f.y = clamp(f.y, 14., R * 100. - 14);
                         if (!clear(q, f))
                             f = q;
                         double along = clamp((f - s.a).dot(dir), 0., s.len);
-                        double t2 = max(0., (s.start + along - 23) / sp - e.charge);
+                        double t2 = max(0., (s.start + along - 23) / sp);
                         if ((f - q).len2() > .001)
                             f = q + v * min(.6, t2);
                         if (test == 4) {
@@ -681,7 +621,7 @@ struct World {
                                        : ammo >= 3 ? 198
                                        : ammo >= 2 ? 172
                                                    : 150;
-                        if (path > max(140., limit * Preference::stockRange) && e.charge <= 0)
+                        if (path > max(140., limit * Preference::stockRange))
                             rate = 0.;
                     }
                     localScore = max(localScore, rate);
@@ -828,15 +768,20 @@ struct World {
     }
 #include "rescue.hpp"
 #include "thread.hpp"
-    // 先选路线再复核转向。技能一旦开始蓄力就会锁住自身，因此在选择轨迹之前单独判断。
+    // 先选路线再复核转向。激光开始蓄力就锁定朝向，因此在选择轨迹之前单独判断。
     void act(double *out) {
         plan();
         forecast();
+        if (me.charge > 0) {
+            out[0] = steerLaser();
+            return;
+        }
         assess();
         lookAhead();
         resetGrace();
         int laser = laserAim();
         if (laser == 0) {
+            out[0] = laserMove;
             out[3] = 1;
             return;
         }
@@ -849,7 +794,7 @@ struct World {
         if (peek)
             goal = (ts[nearId].z.p - p).ang();
         if (duel) {
-            double time = max(0., (range - 26) / sp - e.charge);
+            double time = max(0., (range - 26) / sp);
             P v = unit(e.z.a) * e.z.v;
             P q = e.z.p + v * (min(time, .55) * .69);
             if (!clear(e.z.p, q) || !clear(p, q))

@@ -515,7 +515,7 @@ export function ArenaCanvas({
       if (stateData?.lasers) {
         for (const l of stateData.lasers) {
           if (!l.points || l.points.length < 2) continue;
-          const dur = l.duration || (l.kind === 'aim' ? 0.3 : 0.25);
+          const dur = l.duration || 0.25;
           const rem = l.remaining_time ?? dur;
           if (l.kind === 'aim') {
             const progress = dur > 0 ? Math.max(0, Math.min(1, 1 - rem / dur)) : 1;
@@ -541,7 +541,7 @@ export function ArenaCanvas({
             aw.aim_points &&
             aw.aim_points.length >= 2
           ) {
-            const dur = aw.charge_duration || 0.3;
+            const dur = aw.charge_duration || 0.25;
             const rem = aw.charge_timer ?? 0;
             const progress = dur > 0 ? Math.max(0, Math.min(1, 1 - rem / dur)) : 1;
             guideByShooter.set(t.id, {

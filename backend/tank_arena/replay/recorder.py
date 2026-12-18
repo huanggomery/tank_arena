@@ -193,7 +193,7 @@ class ReplayRecorder:
                         t["id"],
                         _round_points(aw["aim_points"]),
                         round(float(aw["charge_timer"]), 3),
-                        round(float(aw.get("charge_duration", 0.3)), 3),
+                        round(float(aw.get("charge_duration", self.config.powerups.laser.charge_duration)), 3),
                         "aim",
                     ]
                 )

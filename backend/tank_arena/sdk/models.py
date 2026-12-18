@@ -61,6 +61,14 @@ class TankView(BaseModel):
 
 
 class SelfTankView(TankView):
+    """本方坦克状态，包含弹药、射击冷却和激光蓄力信息。"""
+
+    @property
+    def is_charging_laser(self) -> bool:
+        """是否正在蓄力发射激光。蓄力期间仅响应 move 指令。"""
+        weapon = self.active_weapon
+        return weapon is not None and weapon.id == "laser" and weapon.charge_timer > 0
+
     model_config = ConfigDict(frozen=True)
 
     ammo: int
@@ -126,6 +134,7 @@ class Observation(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     self_tank: SelfTankView
+    # 激光在对手的公开道具栏中显示至发射、到期、被替换或阵亡。
     tanks: list[TankView]
     bullets: list[BulletView]
     powerups: list[PowerUpView]

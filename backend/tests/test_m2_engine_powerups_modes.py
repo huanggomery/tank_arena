@@ -189,7 +189,7 @@ def test_powerups_inventory_shotgun_shield_laser_and_activation() -> None:
         eng.step({"p1": Action(), "p2": Action()})
     assert p1.active_weapon is None
 
-    # 6. Laser activation via use_item immediately charges for 0.15s (9 ticks) locking movement, then auto-fires
+    # 6. 激活帧即可移动，激光沿锁定方向自动发射。
     p1.x, p1.y, p1.angle, p1.speed = 100.0, 200.0, 0.0, 0.0
     p2.x, p2.y, p2.hp = 350.0, 200.0, 2
     eng.world.powerups.append(PowerUpPickup(id="pu4", item_type="laser", slot="weapon", x=p1.x, y=p1.y))
@@ -200,16 +200,17 @@ def test_powerups_inventory_shotgun_shield_laser_and_activation() -> None:
     assert p1.held_item is None
     assert any(ev["type"] == "laser_charging" for ev in res.events)
     assert not any(ev["type"] == "laser_fired" for ev in res.events)
-    assert p1.x == 100.0 and p1.y == 200.0 and p1.angle == 0.0
+    assert p1.x > 100.0 and p1.y == 200.0 and p1.angle == 0.0
     assert p2.hp == 2
     p1_snap = next(t for t in res.state_snapshot["tanks"] if t["id"] == "p1")
     assert p1_snap["active_weapon"]["charge_timer"] == 0.15
     assert len(p1_snap["active_weapon"]["aim_points"]) >= 2
 
-    # During 0.15s (9 ticks) charge, p1 cannot move or turn; fires on the 9th tick
+    # 自定义 0.15 秒时，朝向保持不变，第九帧移动后发射。
     for _ in range(8):
+        previous_x = p1.x
         step_res = eng.step({"p1": Action(move=1, turn=1), "p2": Action()})
-        assert p1.x == 100.0 and p1.y == 200.0 and p1.angle == 0.0
+        assert p1.x > previous_x and p1.y == 200.0 and p1.angle == 0.0
         assert not any(ev["type"] == "laser_fired" for ev in step_res.events)
     fired_res = eng.step({"p1": Action(move=1, turn=1), "p2": Action()})
     assert any(ev["type"] == "laser_fired" for ev in fired_res.events)

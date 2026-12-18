@@ -26,6 +26,9 @@ class ActiveWeaponState:
     charge_duration: float = 0.0
     aim_points: list[list[float]] = field(default_factory=list)
     charge_just_started: bool = False
+    # 仅供对手观察。沿用激活前的道具与霰弹计时，避免通过消失的图标推断激活帧。
+    public_item: HeldItemState | None = None
+    public_weapon: ActiveWeaponState | None = None
 
 
 @dataclass

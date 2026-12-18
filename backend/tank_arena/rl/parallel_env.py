@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -9,7 +10,7 @@ import numpy as np
 from pettingzoo import ParallelEnv
 
 from tank_arena.core.config import MatchConfig
-from tank_arena.core.engine import SimulationEngine
+from tank_arena.core.engine import SimulationEngine, player_events
 from tank_arena.sdk.models import Action, Observation
 
 from ._common import build_agent_info, build_rl_match_config, is_ffa_time_draw, render_world_ansi
@@ -288,8 +289,6 @@ class TankArenaParallelEnv(ParallelEnv[str, Any, Any]):
         truncations: dict[str, bool] = {}
         infos: dict[str, dict[str, Any]] = {}
 
-        events_tuple = tuple(accumulated_events)
-
         for agent in active_agents:
             raw_obs = step_raw_obs[agent]
             tank_alive = world.tanks[agent].alive
@@ -308,6 +307,7 @@ class TankArenaParallelEnv(ParallelEnv[str, Any, Any]):
             elif hit_max_steps:
                 trunc = True
 
+            visible_events = player_events(accumulated_events, agent)
             reward_fn = self._reward_fns[agent]
             if reward_fn is not None:
                 ctx = RewardContext(
@@ -315,8 +315,8 @@ class TankArenaParallelEnv(ParallelEnv[str, Any, Any]):
                     prev_obs=prev_raw_obs.get(agent),
                     action=decoded_actions[agent],
                     next_obs=raw_obs,
-                    events=events_tuple,
-                    step_result=last_result,
+                    events=tuple(visible_events),
+                    step_result=replace(last_result, events=player_events(last_result.events, agent)),
                     terminated=term,
                     truncated=trunc,
                     ticks_elapsed=ticks_elapsed,
@@ -335,7 +335,7 @@ class TankArenaParallelEnv(ParallelEnv[str, Any, Any]):
                 world,
                 agent,
                 raw_obs,
-                events=list(accumulated_events),
+                events=visible_events,
                 step_result=last_result,
                 include_raw_obs=self.include_raw_obs_in_info,
                 include_standings=round_over or episode_done_by_env or hit_max_steps,

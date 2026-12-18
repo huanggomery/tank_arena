@@ -1,5 +1,5 @@
 // 对手可能在几帧后选定光束方向。预估那一刻还来不来得及横移，
-// 只比较可行的输出动作，已经显示的蓄力仍由逐帧碰撞检查处理。
+// 已持有激光的同向窗口由逐帧风险预测处理。
 struct ThreatLine {
     P a[6], b[6];
     int n = 0;
@@ -18,7 +18,7 @@ void lookAhead() {
         return;
     for (size_t j = 1; j < ts.size(); ++j) {
         auto &e = ts[j];
-        if (e.item != 2 || e.charge > 0)
+        if (e.item != 2)
             continue;
         // 转动一帧最多改变固定角度。短期先覆盖立刻可用的路线，再沿两个转向展开。
         for (int sign : {-1, 1}) {
@@ -70,7 +70,7 @@ double spareRoom(Body z, int k, uint64_t key) {
     if (slot.key == key)
         return slot.value;
 
-    // 已经看见对方发动后仍可行动十三帧。保留加速、刹车、反向和贴墙后的实际端点。
+    // 假设对手在候选帧启动激光，按本局蓄力时长推演。保留加速、刹车、反向和贴墙后的实际端点。
     P options[6];
     bool usable[6];
     bool oneUsable = false;
@@ -79,7 +79,7 @@ double spareRoom(Body z, int k, uint64_t key) {
         for (int t : {-1, 0, 1}) {
             Body p = z;
             bool available = true;
-            for (int i = 1; i <= 13; ++i) {
+            for (int i = 1; i <= min(chargeTicks, H - k); ++i) {
                 p = step(p, m, t);
                 if (k + i <= lastRisk)
                     for (const auto &a : danger[k + i]) {

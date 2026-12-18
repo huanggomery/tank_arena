@@ -99,6 +99,7 @@ class ThreatPredictor:
 
     def __init__(self) -> None:
         self._walls_version: int = -1
+        self._laser_headings: dict[str, tuple[int, float, int]] = {}
         # bullet_id -> (cached_tick, cached_bounces_left, cached_horizon, raw_segments)
         # raw_segment = (x1, y1, x2, y2, t_start, t_end, bounces_made, base_age, owner_id)
         self._cache: dict[
@@ -108,6 +109,7 @@ class ThreatPredictor:
 
     def reset(self) -> None:
         self._cache.clear()
+        self._laser_headings.clear()
         self._walls_version = -1
 
     def build_threat_field(
@@ -280,7 +282,7 @@ class ThreatPredictor:
                 if bid not in live_ids:
                     del self._cache[bid]
 
-        # Charging enemy laser threats
+        # 对手只公开持有信息。朝向持续不变时，按最早可能的发射时刻规避。
         laser_threats: list[ChargingLaserThreat] = []
         laser_len = params.laser_max_length_cells * nav.cell_size
         for t in obs.tanks:
@@ -288,8 +290,11 @@ class ThreatPredictor:
                 continue
             if t.team_id is not None and t.team_id == me.team_id:
                 continue
-            aw = t.active_weapon
-            if aw is not None and aw.id == "laser" and aw.charge_timer > 0.0:
+            if t.held_item and t.held_item.id == "laser":
+                last, angle, streak = self._laser_headings.get(t.id, (-2, 0., 0))
+                streak = streak + 1 if last == tick - 1 and abs(angle - t.angle) < 1e-5 else 0
+                self._laser_headings[t.id] = (tick, t.angle, streak)
+                fire_in = max(dt, params.laser_charge_duration - streak * dt)
                 trace = trace_laser_beam(
                     t.x,
                     t.y,
@@ -303,13 +308,19 @@ class ThreatPredictor:
                     (trace.points[i][0], trace.points[i][1], trace.points[i + 1][0], trace.points[i + 1][1])
                     for i in range(len(trace.points) - 1)
                 )
-                laser_threats.append(ChargingLaserThreat(l_segs, aw.charge_timer, t.id))
+                # 只为一轮蓄力内可到达的光路启动避让搜索。
+                reach = params.tank_radius + 18.0 + params.forward_speed * params.laser_charge_duration
+                nearby = False
                 for lx1, ly1, lx2, ly2 in l_segs:
                     cx, cy = closest_point_on_segment(me.x, me.y, lx1, ly1, lx2, ly2)
-                    if math.hypot(me.x - cx, me.y - cy) < params.tank_radius + 18.0:
+                    distance = math.hypot(me.x - cx, me.y - cy)
+                    nearby |= distance < reach
+                    if distance < params.tank_radius + 18.0:
                         if not segment_hits_any_wall(me.x, me.y, cx, cy, local_w):
                             immediate_danger = True
-                            min_ttc = min(min_ttc, aw.charge_timer)
+                            min_ttc = min(min_ttc, fire_in)
+                if nearby:
+                    laser_threats.append(ChargingLaserThreat(l_segs, fire_in, t.id))
 
         return ThreatField(
             bullet_segs=tuple(active_segs),

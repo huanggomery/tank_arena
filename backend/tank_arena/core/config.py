@@ -81,7 +81,7 @@ class LaserConfig(BaseModel):
     max_length_cells: float = Field(default=12.0, gt=0.0)
     max_bounces: int = Field(default=5, ge=0)
     flash_duration: float = Field(default=0.25, ge=0.0)
-    charge_duration: float = Field(default=0.15, ge=0.0)
+    charge_duration: float = Field(default=0.25, ge=0.0)
 
 
 class PowerUpConfig(BaseModel):

@@ -23,6 +23,7 @@ from tank_arena.cli.scaffold import (
 from tank_arena.controllers import BotGuard, discover_bots, load_bot_instance
 from tank_arena.core.config import MatchConfig, MazeConfig, ModeConfig, ParticipantConfig
 from tank_arena.core.engine import SimulationEngine
+from tank_arena.core.types import HeldItemState
 from tank_arena.rl import (
     BaseObservationEncoder,
     BaseRewardCalculator,
@@ -173,9 +174,38 @@ def test_action_adapters_roundtrip_and_availability() -> None:
         "alive": True,
         "is_charging": False,
         "can_move": True,
+        "can_turn": True,
         "can_fire": True,
         "can_use_item": False,
     }
+
+
+def test_parallel_laser_visibility_and_action_availability() -> None:
+    # 同步检查训练奖励、对战事件和动作掩码，防止绕过观测推断对方蓄力。
+    contexts = {}
+
+    def reward(ctx: RewardContext) -> float:
+        contexts[ctx.agent_id] = ctx
+        return 0.0
+
+    env = TankArenaParallelEnv(num_agents=2, reward_fn=reward)
+    try:
+        env.reset(seed=7)
+        env.engine.world.tanks["p0"].held_item = HeldItemState("laser", 10., 20.)
+        obs, _, _, _, infos = env.step({"p0": Action(use_item=True, move=1)})
+        assert obs["p0"].self_tank.is_charging_laser
+        assert obs["p1"].tanks[0].active_weapon is None
+        flags = infos["p0"]["action_availability"]
+        assert flags["is_charging"] and flags["can_move"]
+        assert not (flags["can_turn"] or flags["can_fire"] or flags["can_use_item"])
+        for agent, ctx in contexts.items():
+            for events in (ctx.events, ctx.step_result.events, infos[agent]["events"]):
+                kinds = {event["type"] for event in events}
+                assert ("laser_charging" in kinds) == (agent == "p0")
+                assert ("powerup_activated" in kinds) == (agent == "p0")
+        assert set(contexts) == {"p0", "p1"}
+    finally:
+        env.close()
 
 
 def test_parallel_env_pure_objective_defaults() -> None:

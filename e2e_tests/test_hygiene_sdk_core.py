@@ -647,7 +647,7 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert pu.laser.charges == 1
     assert pu.laser.max_length_cells == 12.0
     assert pu.laser.max_bounces == 5
-    assert pu.laser.charge_duration == 0.15
+    assert pu.laser.charge_duration == 0.25
 
     mode = ModeConfig()
     assert mode.mode_id == "free_for_all"
@@ -663,7 +663,7 @@ def test_powerup_and_mode_config_defaults() -> None:
     assert mode.ffa_flood_window_sec == 60.0
     assert mode.ffa_flood_warning_sec == 8.0
     assert mode.ffa_final_showdown_window_sec == 10.0
-    assert mode.ffa_final_showdown_bullet_speed_mult == 1.3
+    assert mode.ffa_final_showdown_bullet_speed_mult == 1.5
     assert mode.ffa_final_showdown_refill_mult == 0.5
     assert mode.ffa_flood_wave_safe_ratios == [0.70, 0.40, 0.20, 0.10]
 

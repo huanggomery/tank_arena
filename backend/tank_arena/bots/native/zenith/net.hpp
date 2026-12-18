@@ -55,16 +55,14 @@ void assess() {
             continue;
         Ahead &a = nearby[actors++];
         a.index = i;
-        if (!final && e.charge <= 0)
+        if (!final)
             inferMotion(e);
         Body z = e.z;
         for (int k = 1; k <= 19; k++) {
-            if (k > ceil(e.charge * 60)) {
-                Body next = step(z, z.v > 20 ? 1 : z.v < -20 ? -1 : 0, 0);
-                if (abs(next.v) > abs(z.v))
-                    next.v = z.v;
-                z = next;
-            }
+            Body next = step(z, z.v > 20 ? 1 : z.v < -20 ? -1 : 0, 0);
+            if (abs(next.v) > abs(z.v))
+                next.v = z.v;
+            z = next;
             if (k == 4 || k == 11 || k == 19)
                 a.future[k == 4 ? 0 : k == 11 ? 1 : 2] = z;
         }
@@ -118,12 +116,12 @@ double scoreState(Body z, int k, uint64_t key) {
 
         if (k == 11 && d < 199.) {
             // 优先检验近期能行动的一方，持盾时允许另一方更靠近。
-            if (!self.shield && t.charge <= 11. * dt && foe.wait < 3.)
+            if (!self.shield && foe.wait < 3.)
                 exposed = max(exposed, freedom(q, z, sp));
         }
         if ((k == 4 || k == 11) && d < 200. && !final && (a.index == nearId || a.index == focus)) {
             // 已经面临无法整段躲开的情形时，降低对互换收益的估计。
-            double bad = !self.shield && foe.wait < 1.5 && t.charge <= k * dt
+            double bad = !self.shield && foe.wait < 1.5
                              ? exchange(q, z, k, true, foe.fan)
                              : 0.;
             double good =
@@ -131,8 +129,6 @@ double scoreState(Body z, int k, uint64_t key) {
             forcedCost = max(forcedCost, bad * (1. - .18 * good));
             forcedGain = max(forcedGain, good * (1. - .60 * bad));
         }
-        if (t.charge > k * dt)
-            loss = 0.;
         if (ammo == 0)
             value *= .1;
         harm += min(.6f, loss);

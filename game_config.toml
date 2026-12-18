@@ -66,13 +66,13 @@ duration = 5.0              # 触发后护盾持续时间 (s)
 max_hits = 1                # 护盾可抵挡伤害次数
 
 [powerups.laser]
-# 激光（主动触发，触发后立刻蓄力发射）
+# 激光（锁定朝向，蓄力后自动发射）
 enabled = true              # 是否启用激光道具
 charges = 1                 # 单次触发发射次数
 max_length_cells = 12.0     # 激光最大射程 (格)
-max_bounces = 5             # 激光最大折反射次数
+max_bounces = 5             # 激光最大反弹次数
 flash_duration = 0.25       # 激光视觉闪烁持续时间 (s)
-charge_duration = 0.21      # 激光触发后蓄力时间 (s, 蓄力期间坦克停驻并显示引导线，0 表示瞬发)
+charge_duration = 0.25      # 激光蓄力时间 (s)，0 表示瞬发
 
 [mode]
 mode_id = "free_for_all"    # 默认模式: "free_for_all" | "deathmatch"
